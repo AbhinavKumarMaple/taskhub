@@ -1,5 +1,6 @@
 import { sql } from "drizzle-orm";
 import {
+  bigint,
   boolean,
   date,
   foreignKey,
@@ -14,7 +15,9 @@ import {
   serial,
   text,
   timestamp,
+  uniqueIndex,
 } from "drizzle-orm/pg-core";
+import { ELEMENT_KINDS, SHARE_MODES, VERSION_REASONS, type ElementProps, type VersionData } from "../../lib/canvas/types";
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 const textArray = (name: string) =>
@@ -26,7 +29,10 @@ const textArray = (name: string) =>
 /** Global sequence behind top-level task refs: T-<n>. */
 export const taskRefSeq = pgSequence("task_ref_seq", { startWith: 1, increment: 1 });
 
-/** Named counters behind M-<n>, DOC-<n> and DEC-<n> refs (rows: milestone, document, decision). */
+/**
+ * Named counters behind M-<n>, DOC-<n>, DEC-<n> and CV-<n> refs (rows: milestone, document, decision, canvas).
+ * The row `image_store` is only a lock that puts image uploads in one line.
+ */
 export const counters = pgTable("counters", {
   name: text("name").primaryKey(),
   value: integer("value").notNull().default(0),
@@ -287,7 +293,148 @@ export const decisions = pgTable(
   (t) => [index("decisions_space_idx").on(t.spaceId)],
 );
 
-export const ENTITY_TYPES = ["task", "milestone", "document", "decision", "space", "settings"] as const;
+/** One sheet of frames, notes, shapes, images, comparisons and charts. Ref CV-<n>. */
+export const canvases = pgTable(
+  "canvases",
+  {
+    id: serial("id").primaryKey(),
+    ref: text("ref").notNull().unique(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    title: text("title").notNull(),
+    description: text("description").notNull().default(""),
+    /** Goes up by one per changing write. Every writer locks this row first, which orders them. */
+    seq: bigint("seq", { mode: "number" }).notNull().default(0),
+    /** The highest seq among purged tombstones. A change feed request older than this gets a reset. */
+    purgedSeq: bigint("purged_seq", { mode: "number" }).notNull().default(0),
+    createdBy: text("created_by").notNull(),
+    updatedBy: text("updated_by").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    archivedAt: ts("archived_at"),
+  },
+  (t) => [index("canvases_space_idx").on(t.spaceId)],
+);
+
+/** One row per element. Geometry and `locked` are columns; every other field of the kind is in `props`. */
+export const canvasElements = pgTable(
+  "canvas_elements",
+  {
+    canvasId: integer("canvas_id")
+      .notNull()
+      .references(() => canvases.id, { onDelete: "cascade" }),
+    id: text("id").notNull(),
+    kind: text("kind", { enum: ELEMENT_KINDS }).notNull(),
+    // No FK: removal is a soft delete, so the service keeps it valid.
+    frame: text("frame"),
+    x: integer("x").notNull().default(0),
+    y: integer("y").notNull().default(0),
+    w: integer("w").notNull().default(0),
+    h: integer("h").notNull().default(0),
+    z: doublePrecision("z").notNull().default(0),
+    locked: boolean("locked").notNull().default(false),
+    /** On a tombstone: only the asset references. */
+    props: jsonb("props").$type<ElementProps>().notNull().default({}),
+    /** The canvas seq of the write that last changed this row. */
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    updatedBy: text("updated_by").notNull(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    /** Set means tombstone. */
+    deletedAt: ts("deleted_at"),
+  },
+  (t) => [
+    primaryKey({ columns: [t.canvasId, t.id] }),
+    index("canvas_elements_seq_idx").on(t.canvasId, t.seq),
+    // The predicate must be provable from `props->>'task' = $1 and deleted_at is null`.
+    index("canvas_elements_task_idx")
+      .on(sql`(${t.props}->>'task')`)
+      .where(sql`${t.deletedAt} is null and (${t.props}->>'task') is not null`),
+  ],
+);
+
+/** A full copy of a canvas's live elements at one moment. `label` null means automatic. */
+export const canvasVersions = pgTable(
+  "canvas_versions",
+  {
+    id: serial("id").primaryKey(),
+    canvasId: integer("canvas_id")
+      .notNull()
+      .references(() => canvases.id, { onDelete: "cascade" }),
+    seq: bigint("seq", { mode: "number" }).notNull(),
+    label: text("label"),
+    reason: text("reason", { enum: VERSION_REASONS }).notNull().default("manual"),
+    actor: text("actor").notNull(),
+    elementCount: integer("element_count").notNull(),
+    /** UTF-8 length of the JSON written into `data`, so the byte cap never reads `data`. */
+    bytes: integer("bytes").notNull(),
+    data: jsonb("data").$type<VersionData>().notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("canvas_versions_canvas_idx").on(t.canvasId, t.id)],
+);
+
+/** Share links. The id is stored, never the token (id plus HMAC), so a copy of the database opens nothing. */
+export const canvasShares = pgTable(
+  "canvas_shares",
+  {
+    id: text("id").primaryKey(),
+    canvasId: integer("canvas_id")
+      .notNull()
+      .references(() => canvases.id, { onDelete: "cascade" }),
+    mode: text("mode", { enum: SHARE_MODES }).notNull(),
+    label: text("label").notNull().default(""),
+    /** Set at creation and never changed: the link shows one version and nothing else. */
+    frozen: boolean("frozen").notNull().default(false),
+    // "no action" (not "restrict"): deleting a canvas cascades to its versions and shares in one statement.
+    versionId: integer("version_id").references(() => canvasVersions.id),
+    expiresAt: ts("expires_at"),
+    revokedAt: ts("revoked_at"),
+    createdBy: text("created_by").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    lastUsedAt: ts("last_used_at"),
+    lastWriteAt: ts("last_write_at"),
+    writeWindowStart: ts("write_window_start"),
+    writeCount: integer("write_count").notNull().default(0),
+    writeDayStart: ts("write_day_start"),
+    writeDayCount: integer("write_day_count").notNull().default(0),
+    uploadWindowStart: ts("upload_window_start"),
+    uploadCount: integer("upload_count").notNull().default(0),
+    uploadBytes: bigint("upload_bytes", { mode: "number" }).notNull().default(0),
+    readWindowStart: ts("read_window_start"),
+    readBytes: bigint("read_bytes", { mode: "number" }).notNull().default(0),
+  },
+  (t) => [index("canvas_shares_canvas_idx").on(t.canvasId)],
+);
+
+/** Image bytes, stored once per Space. Elements name them by id; list queries never select `data`. */
+export const canvasAssets = pgTable(
+  "canvas_assets",
+  {
+    id: serial("id").primaryKey(),
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    sha256: text("sha256").notNull(),
+    contentType: text("content_type").notNull(),
+    size: integer("size").notNull(),
+    width: integer("width"),
+    height: integer("height"),
+    filename: text("filename").notNull(),
+    data: bytea("data").notNull(),
+    createdBy: text("created_by").notNull(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    /** Set again each time an upload reuses the row. The orphan cleanup counts its 24 hours from here. */
+    touchedAt: ts("touched_at").notNull().defaultNow(),
+    /** The edit link the bytes first arrived through. */
+    shareId: text("share_id").references(() => canvasShares.id, { onDelete: "set null" }),
+  },
+  (t) => [uniqueIndex("canvas_assets_space_sha_idx").on(t.spaceId, t.sha256)],
+);
+
+export const ENTITY_TYPES = ["task", "milestone", "document", "decision", "space", "settings", "canvas"] as const;
 export const ACTIVITY_ACTIONS = [
   "created",
   "updated",
@@ -342,3 +489,8 @@ export type DecisionRow = typeof decisions.$inferSelect;
 export type StatusEventRow = typeof statusEvents.$inferSelect;
 export type ActivityRow = typeof activity.$inferSelect;
 export type SettingsRow = typeof settings.$inferSelect;
+export type CanvasRow = typeof canvases.$inferSelect;
+export type CanvasElementRow = typeof canvasElements.$inferSelect;
+export type CanvasAssetRow = typeof canvasAssets.$inferSelect;
+export type CanvasVersionRow = typeof canvasVersions.$inferSelect;
+export type CanvasShareRow = typeof canvasShares.$inferSelect;

@@ -32,12 +32,31 @@ export function authEnv(name: Var): string {
   return v;
 }
 
+/** `SHARE_SECRET` is optional. When it is set in production it must be at least this long. */
+export const SHARE_SECRET_MIN_LENGTH = 32;
+
 /** Required auth env vars that are missing or too short (always [] outside production). */
 export function missingAuthEnv(): string[] {
   if (!isProduction()) return [];
-  return (Object.keys(DEV_DEFAULTS) as Var[])
+  const missing = (Object.keys(DEV_DEFAULTS) as Var[])
     .filter((k) => (process.env[k]?.length ?? 0) < MIN_LENGTH[k])
     .map((k) => (process.env[k] ? `${k} (at least ${MIN_LENGTH[k]} characters)` : k));
+  const share = process.env.SHARE_SECRET;
+  if (share && share.length < SHARE_SECRET_MIN_LENGTH)
+    missing.push(`SHARE_SECRET (at least ${SHARE_SECRET_MIN_LENGTH} characters)`);
+  return missing;
+}
+
+/**
+ * `SHARE_SECRET`, or undefined when it is not set and share tokens are signed with a key derived from
+ * `SESSION_SECRET`. Throws ConfigError when it is set but too short in production.
+ */
+export function shareSecret(): string | undefined {
+  const v = process.env.SHARE_SECRET;
+  if (!v) return undefined;
+  if (isProduction() && v.length < SHARE_SECRET_MIN_LENGTH)
+    throw new ConfigError(`SHARE_SECRET is too short: use at least ${SHARE_SECRET_MIN_LENGTH} characters.`);
+  return v;
 }
 
 /** Constant-time string comparison (hashes first so lengths never leak). */
@@ -123,9 +142,12 @@ export function safeNext(next: string | null | undefined): string {
   }
 }
 
-/** Reserved actor names a chat may not record itself as. */
+/**
+ * Reserved actor names a chat may not record itself as: `owner` is the web app, and the prefix `guest:`
+ * is a share link visitor. Both in any letter case.
+ */
 export function chatActor(name: string | null | undefined): string {
   const a = (name ?? "").trim().slice(0, 100);
   if (!a) return "chat";
-  return /^owner$/i.test(a) ? `chat:${a}` : a;
+  return /^(owner$|guest:)/i.test(a) ? `chat:${a}` : a;
 }

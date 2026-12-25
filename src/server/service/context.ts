@@ -92,13 +92,14 @@ export type ActivityInput = {
   changes?: FieldChanges;
 };
 
-export async function logActivity(tx: DbOrTx, access: Access, a: ActivityInput) {
+/** `by` is an Access, or just the actor for a write that has none (a guest on a share link). */
+export async function logActivity(tx: DbOrTx, by: { actor: string }, a: ActivityInput) {
   await tx.insert(activity).values({
     spaceId: a.spaceId,
     entityType: a.entityType,
     entityRef: a.entityRef,
     action: a.action,
-    actor: access.actor || "chat",
+    actor: by.actor || "chat",
     summary: a.summary,
     changes: a.changes ?? {},
   });
@@ -118,8 +119,8 @@ export function diff(before: Record<string, unknown>, after: Record<string, unkn
   return out;
 }
 
-/** Atomically bump a named counter (milestone / document / decision) and return the new value. */
-export async function nextCounter(tx: DbOrTx, name: "milestone" | "document" | "decision"): Promise<number> {
+/** Atomically bump a named counter (milestone / document / decision / canvas) and return the new value. */
+export async function nextCounter(tx: DbOrTx, name: "milestone" | "document" | "decision" | "canvas"): Promise<number> {
   const [row] = await tx
     .insert(counters)
     .values({ name, value: 1 })

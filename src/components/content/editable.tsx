@@ -37,14 +37,22 @@ export function EditableTitle({
   const [draft, setDraft] = useState(value);
   const [saving, setSaving] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const button = useRef<HTMLButtonElement>(null);
+  /** Set when the keyboard ended the edit: focus then goes back to the title, not to the page. */
+  const refocus = useRef(false);
 
   useEffect(() => {
     if (editing) input.current?.select();
+    else if (refocus.current) {
+      refocus.current = false;
+      button.current?.focus();
+    }
   }, [editing]);
 
-  const commit = async () => {
+  const commit = async (byKey = false) => {
     const next = draft.trim();
     if (!next || next === value) {
+      refocus.current = byKey;
       setDraft(value);
       setEditing(false);
       return;
@@ -52,7 +60,10 @@ export function EditableTitle({
     setSaving(true);
     const ok = await onSave(next);
     setSaving(false);
-    if (ok) setEditing(false);
+    if (ok) {
+      refocus.current = byKey;
+      setEditing(false);
+    }
   };
 
   const text = "text-xl font-semibold tracking-tight";
@@ -69,9 +80,10 @@ export function EditableTitle({
         onKeyDown={(e) => {
           if (e.key === "Enter") {
             e.preventDefault();
-            void commit();
+            void commit(true);
           } else if (e.key === "Escape") {
             e.preventDefault();
+            refocus.current = true;
             setDraft(value);
             setEditing(false);
           }
@@ -88,6 +100,7 @@ export function EditableTitle({
   return (
     <h1 className={cn(text, className)}>
       <button
+        ref={button}
         type="button"
         title="Rename"
         onClick={() => {

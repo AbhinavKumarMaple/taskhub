@@ -1,20 +1,18 @@
 import { and, asc, eq, sql } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "../db";
-import { attachments, tasks } from "../db/schema";
+import { getDb, type DbOrTx, type Tx } from "../db";
+import { attachments, counters, tasks } from "../db/schema";
 import { Invalid, NotFound } from "../errors";
 import { parse } from "../validation";
+import { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_TASK, MAX_TOTAL_ATTACHMENT_BYTES } from "@/lib/limits";
 import type { Access, Attachment } from "@/lib/types";
-import { logActivity, withTx } from "./context";
+import { withLockTimeout } from "./canvas-db";
+import { logActivity, rowsOf, withTx } from "./context";
 import { attachmentMetaCols, loadTask, toAttachment } from "./tasks";
 
-/** Per file. Vercel caps a request body at 4.5 MB, so base64 JSON of 3 MB still fits. */
-export const MAX_ATTACHMENT_BYTES = 3 * 1024 * 1024;
-/** All attachments together (Neon's free plan has 0.5 GB for everything). */
-export const MAX_TOTAL_ATTACHMENT_BYTES = 300 * 1024 * 1024;
-export const MAX_ATTACHMENTS_PER_TASK = 20;
+export { MAX_ATTACHMENT_BYTES, MAX_ATTACHMENTS_PER_TASK, MAX_TOTAL_ATTACHMENT_BYTES };
 
-/** Image types we accept, recognised from the bytes (never from the uploader's claim). SVG is not allowed. */
+/** Raster image types, recognised from the bytes (never from the uploader's claim). A task screenshot cannot be an SVG. */
 export function sniffImage(b: Uint8Array): "image/png" | "image/jpeg" | "image/gif" | "image/webp" | null {
   const at = (i: number, ...v: number[]) => v.every((x, k) => b[i + k] === x);
   if (b.length >= 8 && at(0, 0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a)) return "image/png";
@@ -59,22 +57,59 @@ export function imageSize(b: Uint8Array, type: string): { width: number; height:
   return null;
 }
 
-const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp" };
+const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "image/svg+xml": "svg" };
+const EXT_PATTERN = /\.(png|jpe?g|gif|webp|svg)$/i;
 
 const addInput = z.object({
   filename: z.string().trim().max(200).optional(),
   caption: z.string().trim().max(2000).optional(),
 });
 
-function cleanName(name: string | undefined, type: string, id: string): string {
+/** A file name that is safe in a header, with the extension of the real type. `fallbackBase` names a file that came without one. */
+export function cleanName(name: string | undefined, type: string, fallbackBase: string): string {
   const base = (name ?? "")
     .replace(/[\\/]/g, "_")
     .replace(/[^\w .()-]/g, "")
     .trim()
     .slice(0, 120);
   const ext = EXT[type];
-  if (!base) return `screenshot-${id}.${ext}`;
-  return /\.(png|jpe?g|gif|webp)$/i.test(base) ? base.replace(/\.(png|jpe?g|gif|webp)$/i, `.${ext}`) : `${base}.${ext}`;
+  if (!base) return `${fallbackBase}.${ext}`;
+  return EXT_PATTERN.test(base) ? base.replace(EXT_PATTERN, `.${ext}`) : `${base}.${ext}`;
+}
+
+/** The image store is full: task screenshots and canvas images share one cap. */
+export class ImageStorageFull extends Invalid {
+  constructor() {
+    super("Image storage is full (300 MB across task screenshots and canvas images). Delete old screenshots or unused canvas images first.");
+  }
+}
+
+/**
+ * Puts every upload, task screenshot or canvas image, in one line: the `counters` row `image_store`
+ * is only a lock. Without it, parallel uploads could all pass the storage check just under the cap.
+ */
+export async function lockImageStore(tx: Tx): Promise<void> {
+  await tx.insert(counters).values({ name: "image_store", value: 0 }).onConflictDoNothing();
+  await tx.select({ name: counters.name }).from(counters).where(eq(counters.name, "image_store")).for("update");
+}
+
+/** Bytes held by task screenshots and by canvas images, over the whole database, because the cap covers it. */
+export async function imageStoreBytes(q: DbOrTx): Promise<{ attachmentBytes: number; canvasAssetBytes: number; linkAssetBytes: number }> {
+  const [row] = rowsOf<{ attachment_bytes: unknown; asset_bytes: unknown; link_bytes: unknown }>(
+    await q.execute(sql`
+      select
+        (select coalesce(sum(size), 0) from attachments)::float8 as attachment_bytes,
+        coalesce(sum(size), 0)::float8 as asset_bytes,
+        coalesce(sum(size) filter (where share_id is not null), 0)::float8 as link_bytes
+      from canvas_assets`),
+  );
+  return { attachmentBytes: Number(row.attachment_bytes), canvasAssetBytes: Number(row.asset_bytes), linkAssetBytes: Number(row.link_bytes) };
+}
+
+/** What counts against `MAX_TOTAL_ATTACHMENT_BYTES`. Call it under `lockImageStore`. */
+export async function totalImageBytes(q: DbOrTx): Promise<number> {
+  const b = await imageStoreBytes(q);
+  return b.attachmentBytes + b.canvasAssetBytes;
 }
 
 /** Attach an image to a task. The bytes are checked: PNG, JPEG, GIF or WebP, at most 3 MB. */
@@ -92,22 +127,21 @@ export async function addAttachment(
   if (!type) throw new Invalid("Only PNG, JPEG, GIF or WebP images can be attached");
   const size = imageSize(data, type);
 
-  return withTx(async (tx) => {
+  // Canvas uploads hold the `image_store` lock too. Behind a stuck one this answers 503, as they do.
+  return withLockTimeout(async (tx) => {
     const cur = await loadTask(tx, access, ref);
-    const [{ n, total }] = await tx
-      .select({
-        n: sql<number>`(count(*) filter (where ${attachments.taskId} = ${cur.id}))::int`,
-        total: sql<number>`coalesce(sum(${attachments.size}), 0)::bigint`,
-      })
-      .from(attachments);
-    if (n >= MAX_ATTACHMENTS_PER_TASK) throw new Invalid(`${cur.ref} already has ${n} attachments (the limit)`);
-    if (Number(total) + data.length > MAX_TOTAL_ATTACHMENT_BYTES)
-      throw new Invalid("Attachment storage is full (300 MB). Delete old screenshots first.");
+    await lockImageStore(tx);
+    const [{ n }] = await tx
+      .select({ n: sql<number>`count(*)::int` })
+      .from(attachments)
+      .where(eq(attachments.taskId, cur.id));
+    if (Number(n) >= MAX_ATTACHMENTS_PER_TASK) throw new Invalid(`${cur.ref} already has ${n} attachments (the limit)`);
+    if ((await totalImageBytes(tx)) + data.length > MAX_TOTAL_ATTACHMENT_BYTES) throw new ImageStorageFull();
     const [row] = await tx
       .insert(attachments)
       .values({
         taskId: cur.id,
-        filename: cleanName(p.filename, type, cur.ref),
+        filename: cleanName(p.filename, type, `screenshot-${cur.ref}`),
         contentType: type,
         size: data.length,
         width: size?.width ?? null,

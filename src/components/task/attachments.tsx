@@ -8,37 +8,13 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import { formatDateTime, relativeTime } from "@/lib/format";
+import { MAX_ATTACHMENT_BYTES } from "@/lib/limits";
+import { shrinkImage } from "@/lib/shrink-image";
 import type { Attachment } from "@/lib/types";
 import { Section } from "./section";
 
-const MAX_BYTES = 3 * 1024 * 1024;
-const MAX_SIDE = 2400;
+const MAX_BYTES = MAX_ATTACHMENT_BYTES;
 const TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
-
-/**
- * Keeps screenshots small: anything wider/taller than 2400 px or over ~1.5 MB is redrawn as WebP
- * (JPEG if the browser cannot encode WebP). GIFs are sent as they are (animation).
- */
-export async function shrinkImage(file: File): Promise<Blob> {
-  if (file.type === "image/gif") return file;
-  const bitmap = await createImageBitmap(file).catch(() => null);
-  if (!bitmap) return file;
-  const scale = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
-  if (scale === 1 && file.size <= 1.5 * 1024 * 1024) {
-    bitmap.close();
-    return file;
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * scale);
-  canvas.height = Math.round(bitmap.height * scale);
-  canvas.getContext("2d")?.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  for (const [type, q] of [["image/webp", 0.86], ["image/jpeg", 0.85], ["image/webp", 0.7], ["image/jpeg", 0.65]] as const) {
-    const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, type, q));
-    if (blob && blob.type === type && blob.size <= MAX_BYTES) return blob;
-  }
-  return file;
-}
 
 const imageFiles = (list: FileList | File[] | null | undefined) => Array.from(list ?? []).filter((f) => TYPES.includes(f.type));
 

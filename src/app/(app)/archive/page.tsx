@@ -4,7 +4,7 @@ import { ArchiveList, type ArchiveRow } from "@/components/lists/archive-list";
 import { TaskSheetSlot } from "@/components/lists/task-sheet-slot";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
 import { TabLinks } from "@/components/ui/tabs";
-import { decisionHref, documentHref, href, param, selectedSpace, spacesFilter } from "@/lib/nav";
+import { canvasHref, decisionHref, documentHref, href, param, selectedSpace, spacesFilter } from "@/lib/nav";
 import { requireOwner } from "@/server/auth";
 import * as svc from "@/server/service";
 
@@ -15,6 +15,7 @@ const TABS = [
   { value: "documents", label: "Documents", kind: "document" },
   { value: "decisions", label: "Decisions", kind: "decision" },
   { value: "milestones", label: "Milestones", kind: "milestone" },
+  { value: "canvases", label: "Canvases", kind: "canvas" },
 ] as const;
 
 export default async function ArchivePage({ searchParams }: PageProps<"/archive">) {
@@ -24,12 +25,13 @@ export default async function ArchivePage({ searchParams }: PageProps<"/archive"
   const spaceId = selectedSpace(sp);
   const tab = TABS.find((t) => t.value === param(sp, "tab")) ?? TABS[0];
 
-  const [settings, tasks, docs, decisions, milestones] = await Promise.all([
+  const [settings, tasks, docs, decisions, milestones, canvases] = await Promise.all([
     svc.getSettings(access),
     svc.listTasks(access, { spaces, archivedOnly: true, drafts: "include", sort: "updated", order: "desc", limit: 1000 }),
     svc.listDocuments(access, { spaces, archivedOnly: true }),
     svc.listDecisions(access, { spaces, archivedOnly: true }),
     svc.listMilestones(access, { spaces, archivedOnly: true }),
+    svc.listCanvases(access, { spaces, archivedOnly: true }),
   ]);
 
   const rows: Record<(typeof TABS)[number]["value"], ArchiveRow[]> = {
@@ -52,8 +54,9 @@ export default async function ArchivePage({ searchParams }: PageProps<"/archive"
       href: decisionHref(d.ref, spaceId),
     })),
     milestones: milestones.map((m) => ({ ref: m.ref, title: m.title, space: m.space, archivedAt: m.archivedAt })),
+    canvases: canvases.map((c) => ({ ref: c.ref, title: c.title, space: c.space, archivedAt: c.archivedAt, href: canvasHref(c.ref, spaceId) })),
   };
-  const counts = { tasks: tasks.total, documents: docs.length, decisions: decisions.length, milestones: milestones.length };
+  const counts = { tasks: tasks.total, documents: docs.length, decisions: decisions.length, milestones: milestones.length, canvases: canvases.length };
   const current = rows[tab.value];
 
   return (

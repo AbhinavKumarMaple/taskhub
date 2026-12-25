@@ -219,3 +219,20 @@ describe("spaces", () => {
     expect(v2).not.toBe(v1);
   });
 });
+
+describe("search input", () => {
+  it("refuses a query the database cannot take, as a 400 and not a database error", async () => {
+    const { space, chat } = await makeSpace();
+    await svc.createTask(chat, { spaceId: space.id, title: "Checkout page" });
+    for (const q of ["check\u0000out", "\u0000", "checkout \ud83d", "\udc00 page"]) {
+      await expect(svc.search(chat, q), JSON.stringify(q)).rejects.toMatchObject({
+        code: "invalid",
+        status: 400,
+        message: "q: holds a character that cannot be searched for",
+      });
+    }
+    // A whole emoji is a well-formed string and searches as before.
+    expect(await svc.search(chat, "checkout \u{1f6d2}")).toEqual([]);
+    expect((await svc.search(chat, "checkout")).map((r) => r.title)).toEqual(["Checkout page"]);
+  });
+});

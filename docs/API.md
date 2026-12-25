@@ -18,7 +18,7 @@ Two ways in, both backed by the same service layer:
 - **Keys are the only scope.** Anything outside the caller's Spaces returns **404**, never 403, so its existence is never revealed. Lists, search, statistics, activity and the board export leave those Spaces out without saying so.
 - **Sharing.** To let a chat see another chat's tasks, give it that Space's key as well (`X-Space-Key: sk_a,sk_b`).
 
-Refs are global and case-insensitive: `T-12`, `T-12.3`, `M-3`, `DOC-3`, `DEC-3`.
+Refs are global and case-insensitive: `T-12`, `T-12.3`, `M-3`, `DOC-3`, `DEC-3`, `CV-3`.
 
 ### Errors
 
@@ -28,19 +28,25 @@ Refs are global and case-insensitive: `T-12`, `T-12.3`, `M-3`, `DOC-3`, `DEC-3`.
 
 | Status | `code` | When |
 |---|---|---|
-| 400 | `invalid` | Bad input, bad JSON, or a rule was broken (e.g. deleting a task that isn't archived) |
+| 400 | `invalid` | Bad input, bad JSON, a limit, or a rule was broken (e.g. deleting a task that isn't archived) |
 | 401 | `unauthorized` | The token is missing or wrong |
-| 403 | `forbidden` | A chat tried to change settings (owner only) |
-| 404 | `not_found` | The item is missing or outside your Spaces |
-| 409 | `conflict` | Duplicate Space name, sub-tasks still exist, or the value is still in use |
-| 500 | `config` / `internal` | A production env var is missing, or a server error |
+| 403 | `forbidden` | A chat tried an owner-only action (settings, deleting a canvas, managing share links), a share link did something its mode does not allow, or a cross-site request carried the owner cookie |
+| 404 | `not_found` | The item is missing or outside your Spaces, or a share link is dead |
+| 409 | `conflict` | Duplicate Space name, sub-tasks still exist, the value is still in use, or on a canvas: a stale `if_seq`, a lock, a person's elements without `force` |
+| 429 | `rate_limited` | A share link is over one of its limits. Carries `Retry-After` |
+| 503 | `busy` | A canvas was locked by another write for too long. Carries `Retry-After: 1` |
+| 500 | `config` / `internal` | A production env var is missing or wrong, or a server error |
+
+Canvas errors add fields to `error`: `rule` (a stable code such as `stale`, `locked`, `unknown_field`,
+`id_required`), `op` (1-based) and `id` when one op of a batch failed, and `seq` and `outline` on a stale `if_seq`.
 
 ## REST: `/api/v1`
 
 - **Field names.** Body and query keys work in camelCase (`acceptanceCriteria`) or snake_case (`acceptance_criteria`).
 - **Lists.** Pass list filters comma-separated (`status=To Do,In Progress`) or as repeated params.
 - **Dates.** Dates are ISO strings. `dueDate` is `YYYY-MM-DD`.
-- **Caching.** Responses are `Cache-Control: no-store`.
+- **Caching.** Responses are `Cache-Control: no-store`, error responses included.
+- **Nesting.** A canvas body nested more than 32 levels deep is 400 `invalid`: `The body is nested too deeply.`
 
 ### Spaces
 
@@ -166,11 +172,217 @@ Fields for each kind:
 - **Document:** `{spaceId?, title, body?}` (markdown)
 - **Decision:** `{spaceId?, title, status?, context?, decision?, consequences?}`, where `status` is `proposed`, `accepted`, `rejected` or `superseded`
 
+### Canvases
+
+A canvas (`CV-3`) is a sheet of elements the owner looks at: before and after screenshots, flowcharts, notes,
+charts. It belongs to one Space. Every write raises the canvas's `seq` by one. The full contract is
+[docs/canvas/SPEC.md](canvas/SPEC.md); `GET /api/v1` has the same calls as a guide for chats (rule 10).
+
+- Top-level body and query keys work in snake_case or camelCase. Keys inside an op or an element are single
+  lowercase words.
+- A space in a query value is written `+` (`/canvases?q=ui+changes`).
+- A body that does not fit a shell argument goes in a file: `curl ... -d @ops.json`.
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| GET | `/canvases` | Query: `space`, `q`, `task`, `include_archived`, `archived_only` | Array of canvas summaries, newest change first. With `task=T-12`: only canvases that hold a live frame or comparison for that task, each with `frames: ["T-12"]` |
+| POST | `/canvases` | `{title, description?, space_id?}` | 201, the canvas. For a chat, when the Space has a canvas with that title: 200, that canvas with `existing: true` |
+| GET | `/canvases/storage` | | `{attachmentBytes, canvasAssetBytes, linkAssetBytes, limitBytes}` |
+| GET | `/canvases/{ref}` | Query: `include=elements` | The canvas with its frames index (`frames`, `looseCount`) |
+| PATCH | `/canvases/{ref}` | `{title?, description?}` | The canvas |
+| GET | `/canvases/{ref}/seq` | | `{seq, archivedAt}`, one cheap read to poll |
+| POST | `/canvases/{ref}/archive`, `/canvases/{ref}/restore` | | The canvas. While archived, its share links answer 404 |
+| DELETE | `/canvases/{ref}` | | `{ref, deleted: true}`. Owner only (403 for a chat), archived canvases only |
+
+A Space holds at most 200 canvases that are not archived.
+
+**Reading elements**
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| GET | `/canvases/{ref}/outline` | Query: `frame` (a frame key, repeatable or comma-separated, or `none` for loose elements) | `text/plain`: one line per element, with the `seq` on line 1 and the warnings at the end |
+| GET | `/canvases/{ref}/elements` | Query: `frame`, `ids` (comma-separated), `kind` | `{seq, elements}`, plus `missing: [...]` for an asked frame or id that is not there |
+| GET | `/canvases/{ref}/changes` | Query: `since` (required, a `seq`) | `{seq, reset, canvas, elements, removed}`. `reset: true` means replace everything you hold |
+
+The outline cuts text at 80 characters and prints the full length after it. Above 150 live elements an outline
+without `frame` lists the frames only. An asked frame that is not there prints
+`frame checkout-flo: not on this canvas. Frames: T-12, checkout-flow`.
+
+**Elements.** An element is a flat JSON object. `id`, `kind`, `frame`, `x`, `y`, `w`, `h`, `z` and `locked` are
+common to every kind. `seq`, `createdBy`, `createdAt`, `updatedBy` and `updatedAt` are stamped by the server and
+ignored on input. Ids are unique on the whole canvas, keep their case, and match
+`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`. A frame's id is its key. `x` and `y` of an element in a frame are relative to
+the frame.
+
+| Kind | Fields |
+|---|---|
+| `frame` | `title`, `layout` (`column`, `row`, `grid`, `flow`, `free`), `direction` (`LR`, `TB`, for `flow`), `task`, `color` |
+| `note` | `text` (Markdown), `style` (`plain`, `sticky`, `heading`), `color`, `size` |
+| `shape` | `shape` (`rect`, `pill`, `ellipse`, `diamond`, `cylinder`), `label`, `color`, `size` |
+| `connector` | `from`, `to`, `label`, `line` (`straight`, `elbow`, `curve`), `arrow` (`end`, `start`, `both`, `none`), `dash`, `color` |
+| `image` | `asset`, `alt`, `caption`, `fit` (`contain`, `cover`), `backing` (`white`, `dark`, `none`) |
+| `compare` | `title`, `before` `{asset, alt, label?}`, `after` `{asset, alt, label?}`, `note`, `task`, `mode` (`side`, `slider`) |
+| `chart` | `chart` (`bar`, `line`, `pie`), `title`, `unit`, `labels[]`, `series[{name, values[], color?}]`, `stacked` |
+
+`color` is one of `gray`, `blue`, `green`, `amber`, `red`, `purple`, `pink` or `teal`. `size` is `s`, `m` or `l`.
+An unknown field is a 400 that names it and lists the fields of the kind.
+
+**Writing elements**
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| POST | `/canvases/{ref}/ops` | `{ops, if_seq?, summary?}`. Query: `outline=0` leaves the outline out, `elements=1` adds the changed elements | The ops response |
+| PUT | `/canvases/{ref}/frames/{key}` | `{title?, layout?, direction?, task?, color?, elements, if_seq?, force?, summary?}`. Every item of `elements` carries an `id` | The ops response. The frame then holds exactly `elements` |
+| DELETE | `/canvases/{ref}/frames/{key}` | Query: `force=true`, `if_seq` | The ops response |
+| POST | `/canvases/{ref}/compare` | `{task?, frame?, id?, title?, before, after, note?, mode?, if_seq?}`. `before` and `after` are `{alt, label?}` with `asset` or `attachment` (`"T-12/45"`), never bytes. `task` or `frame` is required | The ops response plus `frame`, `id`, `assets: {before, after}` |
+
+Ops run in order and a batch is all or nothing. At most 200 ops per call, and a body of at most 1 MB.
+
+- `{"op":"set","id","kind"?, ...fields}`: an existing id changes only the fields sent; a new id needs `kind`
+  (otherwise 404). A chat must send an `id` for a new element, so a retry is safe. Leave out `x`, `y`, `w` and `h`
+  and the server places and sizes the element. `before`, `after`, `labels` and `series` are replaced whole.
+- `{"op":"remove","id"}` or `{"op":"remove","ids":[...]}`. Removing a frame removes what is in it.
+- `{"op":"graph","frame","title"?,"task"?,"direction"?,"nodes":[{id,label,shape?,color?}],"edges":[[from,to,label?]]}`:
+  makes the flowchart in that frame exactly this and lays it out. Sending it again changes nothing.
+- `{"op":"layout","frame"?}`: lays a frame out again, or lines the frames up when `frame` is left out.
+
+The ops response:
+
+```json
+{"seq": 44, "created": ["addr-note"], "updated": ["co-valid"], "removed": [], "frames": ["checkout-flow"],
+ "warnings": [{"code": "overlap", "id": "addr-note", "message": "addr-note overlaps co-charge by 40 x 12 px"}],
+ "version": null,
+ "outline": "CV-3 \"Shop UI changes\" seq 44 · 3 frames · 15 elements\nframe checkout-flow ..."}
+```
+
+`frames` are the frames the call addressed and `outline` is their outline. `version` is `{id, reason}` when the
+write took an automatic version first: a frame replace or a `graph` op on a frame that held something, a
+`layout` that moved something, a batch that removes more than 20 elements, or a comparison whose pictures were
+replaced.
+
+`if_seq` is the `seq` of the outline the caller last read, or the `seq` its last write returned. When something
+the call touches changed after that `seq`, the answer is 409 with `rule: "stale"`, the current `seq` and the
+current `outline` in the error, and nothing is written.
+
+A chat cannot change `locked`, write to a locked element or frame (409), or remove elements a person made by
+replacing or removing their frame without `force: true` (409). A second comparison in a frame needs its own
+`id`: without one, a call that would replace the pictures of the first is a 409 with `rule: "compare_exists"`.
+
+**Assets**
+
+| Method | Path | Request | Response |
+|---|---|---|---|
+| POST | `/canvases/{ref}/assets` | One of the body forms below | 201, the asset |
+| GET | `/canvases/{ref}/assets` | | The assets that live elements of the canvas name, each with `usedBy: [element ids]` |
+| GET | `/canvases/{ref}/assets/{id}` | Query: `download=1`. Header `If-None-Match` | The image bytes with an `ETag`, or 304 |
+
+Body forms: `multipart/form-data` with a `file` field and an optional `filename` field (other fields are
+ignored); JSON `{"data_base64": "...", "filename"?}`; a raw image body with `?filename=`; JSON `{"svg": "<svg ...>"}`;
+JSON `{"attachment": "T-12/45"}`, which copies a screenshot that is already on a task.
+
+```json
+{"asset": 92, "contentType": "image/webp", "size": 183220, "width": 1440, "height": 900,
+ "filename": "checkout-after.webp", "sha256": "9f2c...", "reused": false,
+ "url": "/api/v1/canvases/CV-3/assets/92"}
+```
+
+PNG, JPEG, GIF, WebP or SVG. A raster image is at most 3 MB, 10,000 px a side and 40 megapixels. An SVG is at
+most 200 KB and must stand alone: an `xmlns`, a `viewBox`, no scripts, no links, no outside fonts or images.
+The same bytes twice give the same asset (`reused: true`). Task screenshots and canvas images share one store
+of 300 MB. An upload request over 4.5 MB is 400 `invalid` with `rule: "body_too_large"`, refused from
+`Content-Length` before the body is read, or at the first part that runs past the limit. HTTP 413 without a
+JSON body comes from the host and means the same thing.
+
+**Versions**
+
+A version is a full copy of the canvas's live elements. The server takes one automatically before a risky
+change and keeps the newest 10, plus the first of each of the last 7 days. A canvas holds at most 30 named ones.
+
+| Method | Path | Who | Request | Response |
+|---|---|---|---|---|
+| GET | `/canvases/{ref}/versions` | owner, chat | | Array, newest first: `{id, seq, label, reason, actor, elementCount, bytes, pinned, createdAt}`. `label: null` means automatic |
+| POST | `/canvases/{ref}/versions` | owner, chat | `{label}` | 201, the version |
+| GET | `/canvases/{ref}/versions/{id}` | owner, chat | Query: `format=outline` returns `text/plain` | The version plus `title`, `description`, `elements` |
+| PATCH | `/canvases/{ref}/versions/{id}` | owner | `{label}` | The version |
+| DELETE | `/canvases/{ref}/versions/{id}` | owner | | `{id, deleted: true}`. 409 while a live share link shows it |
+| POST | `/canvases/{ref}/versions/{id}/restore` | owner | | `{seq, restored, removed, skipped, backup: {id}}` |
+
+**Share links**
+
+A share link opens one canvas without signing in, at `/share/<token>`. Mode `view` or `edit`, with an expiry or
+permanent. A view link can be frozen to a version.
+
+| Method | Path | Who | Request | Response |
+|---|---|---|---|---|
+| GET | `/canvases/{ref}/shares` | owner | | Array of shares |
+| POST | `/canvases/{ref}/shares` | owner. A chat for a view link of at most 24 hours | `{mode?, label?, expires_in?, expires_at?, freeze?, version_id?}` | 201, the share. For a chat, when one of its links has at least 10 minutes left: 200, that share with `existing: true` |
+| PATCH | `/canvases/{ref}/shares/{id}` | owner | `{label?, expires_in?, expires_at?}`. `expires_at: null` makes it permanent | The share |
+| DELETE | `/canvases/{ref}/shares/{id}` | owner | Query: `remove_images=true` | `{id, revoked: true, removedElements, removedAssets}`. Cannot be undone |
+
+```json
+{"id": "k3f7a2mmq7xw5d2ob4tzn6hy3c5e7g2a", "mode": "view", "label": "Design review",
+ "token": "k3f7a2mmq7xw5d2ob4tzn6hy3c5e7g2a.Zm9vYmFy...",
+ "path": "/share/k3f7a2mmq7xw5d2ob4tzn6hy3c5e7g2a.Zm9vYmFy...",
+ "url": "https://<host>/share/k3f7a2mmq7xw5d2ob4tzn6hy3c5e7g2a.Zm9vYmFy...",
+ "expiresAt": "2026-12-31T10:00:00.000Z", "revokedAt": null, "status": "active",
+ "frozen": false, "versionId": null, "createdBy": "owner", "createdAt": "2026-12-24T10:00:00.000Z",
+ "lastUsedAt": null, "lastWriteAt": null, "uploadBytes": 0}
+```
+
+`expires_in` is seconds, 60 to 31,536,000; `expires_at` is an ISO time with a zone. Neither means permanent, and
+both together is a 400. A chat's link must be `view`, not frozen, and expire within 86,400 seconds, otherwise
+403. A canvas holds at most 3 active links made by chats: a 4th revokes the oldest. `status` is `active`,
+`expired` or `revoked`. Adding `#frame=<key>` to the URL opens one frame.
+
+**Public share routes**
+
+These sit under `/api/share/{token}`, outside `/api/v1`. They take no agent token and ignore the owner cookie:
+the token in the URL is the only credential. A dead or wrong token always answers the same 404,
+`{"error": {"code": "not_found", "message": "Link not available"}}`. No response names the Space, the canvas ref,
+the link's label or a chat.
+
+| Method | Path | Mode | Request | Response |
+|---|---|---|---|---|
+| GET | `/api/share/{token}` | any | | `{title, description, mode, frozen, frozenAt, expiresAt, expiresInSeconds, seq, elements}`. `frozenAt` is when a frozen link's copy was taken, otherwise null |
+| GET | `/api/share/{token}/seq` | any | | `{seq, mode, expiresAt, expiresInSeconds}` |
+| GET | `/api/share/{token}/changes` | view, edit | Query: `since` | As `/canvases/{ref}/changes`, with `canvas` reduced to `{title, description}` |
+| GET | `/api/share/{token}/assets/{id}` | any | Header `If-None-Match` | The image bytes with an `ETag`, or 304 |
+| POST | `/api/share/{token}/ops` | edit | `{ops}` and no other key, as `application/json`. Header `X-Guest-Name`, percent-encoded | The ops response with `elements` and without `outline` |
+| POST | `/api/share/{token}/assets` | edit | `multipart/form-data`: `file`, `alt`, `id`, optional `frame`, `x`, `y`. Header `X-Guest-Name` | 201, the ops response with the new image element |
+
+Through a link: `set`, `remove` and `layout` only, at most 50 ops and 256 KB per call, new elements only with
+generated ids (`note-k3f7a2mq7x`), no `task`, no `locked`, raster images of at most 1 MB. 403 for a write on a
+view or frozen link, 429 with `Retry-After` over a rate limit.
+
+**Examples**
+
+```bash
+api() { curl -s -H "Authorization: Bearer $AGENT_TOKEN" -H "X-Space-Key: $KEY" -H "X-Actor: claude:shop" "$@"; }
+J="Content-Type: application/json"
+
+# before and after: two uploads, then one call that makes the frame and the comparison
+api -X POST https://<host>/api/v1/canvases/CV-3/assets -F file=@before.webp     # {"asset":91,...}
+api -X POST https://<host>/api/v1/canvases/CV-3/assets -F file=@after.webp      # {"asset":92,...}
+api -X POST https://<host>/api/v1/canvases/CV-3/compare -H "$J" -d '{"task":"T-12","title":"Pay button",
+  "before":{"asset":91,"alt":"Checkout page, Pay button below the fold"},
+  "after":{"asset":92,"alt":"Checkout page, Pay button under the order total"},
+  "note":"Button moved under the total."}'
+
+# a flowchart: nodes and edges, no coordinates
+api -X POST https://<host>/api/v1/canvases/CV-3/ops -H "$J" -d '{"ops":[{"op":"graph","frame":"checkout-flow",
+  "title":"Checkout","nodes":[{"id":"co-cart","label":"Cart"},{"id":"co-pay","label":"Pay"}],
+  "edges":[["co-cart","co-pay","next"]]}]}'
+
+# change one label, only if nothing it touches changed since seq 42
+api "https://<host>/api/v1/canvases/CV-3/outline?frame=checkout-flow"
+api -X POST https://<host>/api/v1/canvases/CV-3/ops -H "$J" -d '{"if_seq":42,"ops":[{"op":"set","id":"co-pay","label":"Pay now"}]}'
+```
+
 ### Everything else
 
 | Method | Path | Notes |
 |---|---|---|
-| GET | `/search?q=` | Searches tasks, documents and decisions. `types=task,document,decision`, `space`, `include_archived`, `limit` (default 50). Ranked: exact ref, then title, then body |
+| GET | `/search?q=` | Searches tasks, documents, decisions and canvases (a canvas by ref, title and description, not by the text of its elements). `types=task,document,decision,canvas`, `space`, `include_archived`, `limit` (default 50). Ranked: exact ref, then title, then body |
 | GET | `/statistics` | `space`. Counts by status, type and priority; completion; created vs completed for the last 8 weeks; oldest open; waiting |
 | GET | `/activity` | `space`, `entity_ref`, `actor`, `limit`, `before` (the `nextBefore` of the previous page) → `{items, nextBefore}` |
 | GET | `/board.md` | The board as markdown (`text/markdown`). Takes the same filters as `GET /tasks` |
@@ -204,7 +416,11 @@ How the endpoint behaves:
 - **Space access.** Every tool except `instructions` and `space_create` takes `space_key` (comma-separated for several). It is added to any `X-Space-Key` header.
 - **Actor.** Every tool takes an optional `actor`.
 - **Results.** Each result is short text plus `structuredContent` (the same JSON as REST; a list comes back as `{items}`).
+  The canvas write tools (`canvas_edit`, `canvas_frame_set`, `canvas_compare`) put the outline in the text only:
+  their `structuredContent` is `{seq, created, updated, removed, frames, warnings, version}`, plus `frame`, `id` and
+  `assets` for a comparison.
 - **Errors.** Failures come back as `isError` results whose text is `<code>: <message>`, e.g. `not_found: Task not found`.
+  A stale `if_seq` on a canvas adds a line `seq 47` and then the current outline.
 
 | Tool | Does |
 |---|---|
@@ -223,13 +439,26 @@ How the endpoint behaves:
 | `task_deploy` | `refs, environment, version?, url?, note?, include_children?` |
 | `task_rollback` | `ref, environment, note?` |
 | `deployments` | The deploy log: `space_id?, environment?, limit?` |
-| `search` | `q, types?, space_id?, include_archived?, limit?` |
+| `search` | `q, types?` (`task`, `document`, `decision`, `canvas`), `space_id?, include_archived?, limit?` |
 | `board` | Columns of cards. `type: "feature"` gives the main board. Also takes `space_id`, `labels`, `priority`, `assignee`, `milestone`, `q` |
 | `milestone_create` / `milestone_list` / `milestone_edit` | Edit takes `archived: true/false` to archive or restore |
 | `doc_create` / `doc_list` / `doc_view` / `doc_edit` | Same `archived` flag on edit |
 | `decision_create` / `decision_list` / `decision_view` / `decision_edit` | Same `archived` flag on edit |
 | `activity` | `space_id?, entity_ref?, by?` (actor filter), `limit?, before?` |
 | `statistics` | `space_id?` |
+| `canvas_list` | `space_id?, q?, task?, include_archived?`. Read only. `task` finds the canvases that hold a frame for that task |
+| `canvas_create` | `title, description?, space_id?`. Returns the existing canvas when the Space already has one with that title |
+| `canvas_view` | `ref, detail?` (`frames`, `outline` or `json`, default `outline`), `frame?` (string or list), `ids?` (list, for `json`). Read only. `detail: json` needs `frame` or `ids` when the canvas holds more than 50 elements |
+| `canvas_edit` | `ref`, and one of: `ops` (list) with `if_seq?` and `summary?`; or `title?` and `description?`; or `archived?`. A call that mixes them is refused |
+| `canvas_frame_set` | `ref, frame, title?, layout?, direction?, task?, color?, elements` (list, each with an `id`), `if_seq?, force?, summary?`. Frame replace. Marked destructive |
+| `canvas_compare` | `ref, task?, frame?, id?, title?, before, after, note?, mode?, if_seq?`. `before` and `after` are `{alt, label?}` with `asset` or `attachment`. No image bytes |
+| `canvas_asset` | `ref`, and one of `data_base64` (only for images under 50 KB), `svg`, `attachment`; `filename?`. Returns the asset id |
+| `canvas_share` | `ref, expires_in?` (seconds, 60 to 86,400, default 3,600), `label?`. A view link that expires, or the chat link that is still usable |
+| `canvas_version` | `ref, action` (`list` or `save`), `label?`. `save` needs `label` |
+
+Image files do not go through tool arguments. A chat uploads each file over REST
+(`POST /api/v1/canvases/{ref}/assets -F file=@after.webp`) and passes the asset id, or names a screenshot that is
+already on a task.
 
 ### Testing over HTTP
 

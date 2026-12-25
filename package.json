@@ -11,15 +11,18 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/migrate.ts",
     "db:seed": "tsx scripts/seed.ts",
-    "smoke:mcp": "node scripts/mcp-smoke.mjs"
+    "smoke:mcp": "node scripts/mcp-smoke.mjs",
+    "smoke:canvas": "node scripts/canvas-smoke.mjs"
   },
   "dependencies": {
+    "@dagrejs/dagre": "^3.1.5",
     "@dnd-kit/core": "^6.3.1",
     "@dnd-kit/sortable": "^10.0.0",
     "@dnd-kit/utilities": "^3.2.2",
     "@electric-sql/pglite": "^0.5.17",
     "@modelcontextprotocol/sdk": "^1.32.2",
     "@neondatabase/serverless": "^1.2.1",
+    "@xyflow/react": "13.1.0",
     "clsx": "^2.1.1",
     "drizzle-orm": "^0.45.4",
     "lucide-react": "^1.76.0",

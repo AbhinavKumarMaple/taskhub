@@ -1,5 +1,7 @@
 import * as svc from "@/server/service";
 import { Invalid } from "@/server/errors";
+import { readLimited } from "@/server/request-body";
+import { assertImageBodyBytes } from "@/server/validation";
 import { api, camelize } from "../../../_lib/http";
 
 type P = { ref: string };
@@ -16,8 +18,11 @@ export const GET = api<P>(async ({ access, params }) => svc.listAttachments(acce
 export const POST = api<P>(async ({ req, url, access, params }) => {
   const type = (req.headers.get("content-type") ?? "").toLowerCase();
   let input: { data: Uint8Array; filename?: string; caption?: string };
+  // Read no further than the largest upload there can be, whatever length the request declared.
+  const data = await readLimited(req, assertImageBodyBytes);
   if (type.startsWith("multipart/form-data")) {
-    const form = await req.formData().catch(() => {
+    // The boundary in the header is case sensitive, so the form is parsed with the header as sent.
+    const form = await new Response(data, { headers: { "content-type": req.headers.get("content-type") ?? "" } }).formData().catch(() => {
       throw new Invalid("Could not read the form data");
     });
     const file = form.get("file");
@@ -30,7 +35,7 @@ export const POST = api<P>(async ({ req, url, access, params }) => {
   } else if (type.startsWith("application/json")) {
     let body: Record<string, unknown>;
     try {
-      body = camelize(JSON.parse(await req.text()));
+      body = camelize(JSON.parse(new TextDecoder().decode(data)));
     } catch {
       throw new Invalid("Body must be valid JSON");
     }
@@ -43,7 +48,7 @@ export const POST = api<P>(async ({ req, url, access, params }) => {
     };
   } else {
     input = {
-      data: new Uint8Array(await req.arrayBuffer()),
+      data,
       filename: url.searchParams.get("filename") ?? undefined,
       caption: url.searchParams.get("caption") ?? undefined,
     };

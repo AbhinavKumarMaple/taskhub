@@ -12,6 +12,14 @@ import { Button } from "./button";
 export function useNativeDialog(open: boolean, onClose: () => void) {
   const ref = useRef<HTMLDialogElement>(null);
   const onCloseRef = useRef(onClose);
+  // What had the focus when the dialog opened. The browser returns focus there by itself only when
+  // the dialog is closed while it is still in the page, and a dialog that is unmounted to close is not.
+  const opener = useRef<HTMLElement | null>(null);
+  const restoreFocus = () => {
+    const el = opener.current;
+    opener.current = null;
+    if (el?.isConnected && (!document.activeElement || document.activeElement === document.body)) el.focus();
+  };
   useEffect(() => {
     onCloseRef.current = onClose;
   });
@@ -19,13 +27,18 @@ export function useNativeDialog(open: boolean, onClose: () => void) {
     const d = ref.current;
     if (!d) return;
     if (open && !d.open) {
+      const active = document.activeElement;
+      opener.current = active instanceof HTMLElement && active !== document.body ? active : null;
       d.showModal();
       // showModal() focuses the first focusable element (the close button), which undoes React's autoFocus
       // (the field mounted while the dialog was still hidden). Input/Textarea/Button with autoFocus carry
       // data-autofocus, so the intended field gets the focus.
       d.querySelector<HTMLElement>("[data-autofocus]")?.focus();
     }
-    if (!open && d.open) d.close();
+    if (!open && d.open) {
+      d.close();
+      restoreFocus();
+    }
   }, [open]);
   useEffect(() => {
     const d = ref.current;
@@ -42,7 +55,10 @@ export function useNativeDialog(open: boolean, onClose: () => void) {
     return () => {
       d.removeEventListener("cancel", onCancel);
       d.removeEventListener("click", onClick);
-      if (d.open) d.close();
+      if (d.open) {
+        d.close();
+        restoreFocus();
+      }
     };
   }, []);
   return ref;

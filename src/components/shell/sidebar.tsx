@@ -16,6 +16,7 @@ import {
   NotebookPen,
   OctagonPause,
   Plug,
+  Presentation,
   Scale,
   Search,
   Settings,
@@ -44,6 +45,7 @@ const ICONS: Record<NavKey, typeof List> = {
   milestones: Flag,
   documents: FileText,
   decisions: Scale,
+  canvases: Presentation,
   statistics: BarChart3,
   activity: Activity,
   spaces: Layers,
@@ -60,11 +62,12 @@ const COUNTED: Partial<Record<NavKey, keyof NavCounts>> = {
   milestones: "milestones",
   documents: "documents",
   decisions: "decisions",
+  canvases: "canvases",
 };
 
 /** Detail routes fall back to their list when the Space changes. */
 function listPathFor(pathname: string) {
-  const m = /^\/(tasks|documents|decisions)\/[^/]+/.exec(pathname);
+  const m = /^\/(tasks|documents|decisions|canvases)\/[^/]+/.exec(pathname);
   return m ? `/${m[1]}` : pathname;
 }
 
@@ -229,7 +232,7 @@ export function Sidebar({
                 : (pathname === item.path || pathname.startsWith(item.path + "/")) && !(item.key === "tasks" && isBlockedView);
             const countKey = COUNTED[item.key];
             const n = countKey ? c?.[countKey] : undefined;
-            const gap = i === 8 || i === 10; // groups: work · insight · admin
+            const gap = i === 9 || i === 11; // groups: work · insight · admin
             if (item.key === "blocked" && !stopped.length) return null;
             return (
               <li key={item.key} className={cn(gap && "mt-3")}>

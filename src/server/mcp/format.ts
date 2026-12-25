@@ -4,14 +4,20 @@
  */
 import type {
   Activity,
+  CanvasAsset,
+  CanvasSummary,
+  CanvasVersion,
   ChecklistItem,
+  CompareResponse,
   DecisionFull,
   DecisionSummary,
   DeploymentLogEntry,
   DepNode,
   DocumentFull,
   DocumentSummary,
+  ElementsResult,
   Milestone,
+  OpsResponse,
   SearchResult,
   Settings,
   SpaceWithCounts,
@@ -107,6 +113,9 @@ export function taskDetail(t: TaskFull): string {
           `Screenshots (${t.attachments.length}):`,
           ...t.attachments.map((a) => `  #${a.id} ${a.filename}${a.caption ? ` — ${a.caption}` : ""} (GET ${a.url})`),
         ]
+      : []),
+    ...(t.canvases.length
+      ? [`Canvases: ${t.canvases.map((c) => `${c.ref}${c.frame === null ? "" : ` (frame ${c.frame})`}`).join(", ")}`]
       : []),
     ...(t.deployable || t.deployHistory.length
       ? [
@@ -234,4 +243,95 @@ export function deploymentLogText(items: DeploymentLogEntry[]): string {
         `${new Date(e.createdAt).toISOString().slice(0, 16).replace("T", " ")} ${e.task.ref} ${e.action === "deployed" ? "→" : "⟲"} ${e.environment}${e.version ? ` ${e.version}` : ""} by ${e.actor} · ${e.task.title}${e.note ? ` — ${e.note}` : ""}`,
     )
     .join("\n");
+}
+
+// ── Canvas (docs/canvas/SPEC.md 7.2) ─────────────────────────────────────────
+
+const LIST_DESCRIPTION_MAX = 80;
+const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
+const cut = (s: string, max: number) => (s.length > max ? `${s.slice(0, max - 1)}…` : s);
+const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`;
+const sizeText = (bytes: number) =>
+  bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
+
+/** `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, seq 43, changed 2026-12-24 by owner. <description>` */
+export function canvasLine(c: CanvasSummary): string {
+  const description = oneLine(c.description);
+  return [
+    `${c.ref} "${oneLine(c.title).replaceAll('"', "'")}" (${c.space.name}) ${plural(c.frameCount, "frame")}, ${plural(c.elementCount, "element")}, ` +
+      `seq ${c.seq}, changed ${iso(c.updatedAt)} by ${c.updatedBy}${c.archivedAt ? ", archived" : ""}.`,
+    c.frames ? `frames: ${c.frames.join(", ") || "none"}.` : "",
+    cut(description, LIST_DESCRIPTION_MAX),
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function canvasListText(items: CanvasSummary[]): string {
+  return items.length ? items.map(canvasLine).join("\n") : "No canvases.";
+}
+
+/**
+ * An outline as an MCP chat reads it. The service writes its "read one frame" hints as REST calls, and
+ * a chat on MCP has `canvas_view`.
+ */
+export function mcpOutline(outline: string): string {
+  return outline
+    .replace(/^Read one frame: GET \/canvases\/\S+\/outline\?frame=<key>$/m, "Read one frame: canvas_view with frame: <key>")
+    .replace(/Read the outline with frame=<key>\.$/, "Read the outline with canvas_view and frame: <key>.");
+}
+
+/** The `seq` on line 1 of an outline, which is the value a chat sends back as `if_seq`. */
+export function outlineSeq(outline: string): number | null {
+  const m = /^.* seq (\d+) · [\d,]+ frames? · [\d,]+ elements?$/.exec(outline.split("\n", 1)[0]);
+  return m ? Number(m[1]) : null;
+}
+
+const versionNote = (r: OpsResponse) => (r.version ? ` Version ${r.version.id} saved first.` : "");
+const withOutline = (head: string, r: OpsResponse) => (r.outline === undefined ? head : `${head}\n${mcpOutline(r.outline)}`);
+
+/** `CV-3 seq 44: 1 created, 1 updated, 0 removed.` then the outline of the addressed frames, which ends with the warnings. */
+export function opsText(ref: string, r: OpsResponse): string {
+  return withOutline(
+    `${ref} seq ${r.seq}: ${r.created.length} created, ${r.updated.length} updated, ${r.removed.length} removed.${versionNote(r)}`,
+    r,
+  );
+}
+
+/** `CV-3 seq 45: comparison cmp-T-12 in frame T-12 (assets 91 -> 92).` then the frame's outline. */
+export function compareText(ref: string, r: CompareResponse): string {
+  return withOutline(
+    `${ref} seq ${r.seq}: comparison ${r.id} in frame ${r.frame} (assets ${r.assets.before} -> ${r.assets.after}).${versionNote(r)}`,
+    r,
+  );
+}
+
+/** `Asset 92: image/webp 1440x900, 179 KB.` */
+export function assetText(a: CanvasAsset): string {
+  const size = a.width && a.height ? ` ${a.width}x${a.height}` : "";
+  return `Asset ${a.asset}: ${a.contentType}${size}, ${sizeText(a.size)}${a.reused ? " (already stored)" : ""}.`;
+}
+
+export function shareText(ref: string, share: { expiresAt: Date | string | null; existing?: boolean }, url: string): string {
+  const expires = share.expiresAt ? `expires ${new Date(share.expiresAt).toISOString().slice(0, 16).replace("T", " ")} UTC` : "no expiry";
+  return [`View link for ${ref}, ${expires}:`, url, "Add #frame=<key> to open one frame."].join("\n");
+}
+
+/** `13 "Before the checkout redesign" seq 43, 14 elements, 2026-12-24 by claude:shop` */
+export function versionLine(v: CanvasVersion): string {
+  const name = v.label === null ? `(automatic: ${v.reason})` : `"${oneLine(v.label).replaceAll('"', "'")}"`;
+  return `${v.id} ${name} seq ${v.seq}, ${plural(v.elementCount, "element")}, ${iso(v.createdAt)} by ${v.actor}`;
+}
+
+export function versionListText(items: CanvasVersion[]): string {
+  return items.length ? items.map(versionLine).join("\n") : "No versions.";
+}
+
+/** `CV-3 seq 43: 4 elements`, then one element per line as JSON. */
+export function elementsText(ref: string, r: ElementsResult): string {
+  return [
+    `${ref} seq ${r.seq}: ${plural(r.elements.length, "element")}`,
+    ...r.elements.map((e) => JSON.stringify(e)),
+    ...(r.missing?.length ? [`Not on this canvas: ${r.missing.join(", ")}`] : []),
+  ].join("\n");
 }

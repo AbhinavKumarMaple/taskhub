@@ -29,7 +29,7 @@ export type ArchiveRow = {
   draft?: boolean;
 };
 
-const NOUN: Record<ArchiveKind, string> = { task: "task", document: "document", decision: "decision", milestone: "milestone" };
+const NOUN: Record<ArchiveKind, string> = { task: "task", document: "document", decision: "decision", milestone: "milestone", canvas: "canvas" };
 
 export function ArchiveList({ kind, rows, statuses }: { kind: ArchiveKind; rows: ArchiveRow[]; statuses?: string[] }) {
   const sheetHref = useTaskSheetHref();
@@ -59,7 +59,8 @@ export function ArchiveList({ kind, rows, statuses }: { kind: ArchiveKind; rows:
 
   return (
     <>
-      <div className="overflow-x-auto rounded-lg border border-border bg-surface">
+      {/* Positioned, so the hidden "Actions" label stays inside the scroll box and does not widen the page. */}
+      <div className="relative overflow-x-auto rounded-lg border border-border bg-surface">
         <table className="w-full min-w-[760px] table-fixed border-collapse text-[13px]">
           <thead>
             <tr className="border-b border-border text-left text-xs text-fg-muted">
@@ -155,7 +156,11 @@ export function ArchiveList({ kind, rows, statuses }: { kind: ArchiveKind; rows:
         message={
           confirm
             ? `“${confirm.title}” will be removed for good. Its activity history stays. This cannot be undone.${
-                kind === "task" ? " A task with subtasks must have them deleted first." : ""
+                kind === "task"
+                  ? " A task with subtasks must have them deleted first."
+                  : kind === "canvas"
+                    ? " Its elements, versions and share links go with it."
+                    : ""
               }`
             : undefined
         }

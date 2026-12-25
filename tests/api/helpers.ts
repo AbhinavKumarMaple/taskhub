@@ -13,10 +13,14 @@ export type CallOpts = {
   owner?: boolean;
   query?: Record<string, string>;
   params?: Record<string, string>;
+  /** Path prefix. Default `/api/v1`; share routes pass `/api/share`. */
+  base?: string;
+  /** Extra request headers, set last. */
+  headers?: Record<string, string>;
 };
 
 export function makeRequest(method: string, path: string, opts: CallOpts = {}): Request {
-  const url = new URL(`http://localhost/api/v1${path}`);
+  const url = new URL(`http://localhost${opts.base ?? "/api/v1"}${path}`);
   for (const [k, v] of Object.entries(opts.query ?? {})) url.searchParams.set(k, v);
   const headers = new Headers();
   if (opts.owner) headers.set("cookie", `${SESSION_COOKIE}=${createSessionToken()}`);
@@ -24,6 +28,7 @@ export function makeRequest(method: string, path: string, opts: CallOpts = {}): 
   if (opts.key) headers.set("x-space-key", Array.isArray(opts.key) ? opts.key.join(",") : opts.key);
   if (opts.actor) headers.set("x-actor", opts.actor);
   if (opts.body !== undefined) headers.set("content-type", "application/json");
+  for (const [k, v] of Object.entries(opts.headers ?? {})) headers.set(k, v);
   return new Request(url, {
     method,
     headers,
@@ -40,4 +45,9 @@ export async function call(handler: unknown, method: string, path: string, opts:
   const type = res.headers.get("content-type") ?? "";
   const body = type.includes("json") ? await res.json() : await res.text();
   return { status: res.status, body };
+}
+
+/** Calls a handler with a ready Request and returns the Response itself, so headers and binary bodies can be asserted. */
+export async function callRaw(handler: unknown, request: Request, params?: Record<string, string>): Promise<Response> {
+  return (handler as Handler)(request, params ? { params: Promise.resolve(params as never) } : undefined);
 }

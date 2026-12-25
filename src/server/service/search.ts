@@ -1,6 +1,6 @@
 import { and, desc, eq } from "drizzle-orm";
 import { getDb } from "../db";
-import { decisions, documents, spaces, tasks } from "../db/schema";
+import { canvases, decisions, documents, spaces, tasks } from "../db/schema";
 import { parse, searchInput } from "../validation";
 import type { Access, SearchKind, SearchResult } from "@/lib/types";
 import { allWordsMatch, archivedFilter, spaceRefCols, spaceScope, toSpaceRef, words } from "./context";
@@ -33,8 +33,9 @@ function score(q: string, ws: string[], ref: string, title: string, body: string
 }
 
 /**
- * Search tasks (ref, title, description, notes), documents (ref, title, body) and decisions
- * (ref, title, context, decision, consequences). Every word must match, in any order. Ranked title > body.
+ * Search tasks (ref, title, description, notes), documents (ref, title, body), decisions
+ * (ref, title, context, decision, consequences) and canvases (ref, title, description; never element
+ * text). Every word must match, in any order. Ranked title > body.
  */
 export async function search(
   access: Access,
@@ -44,7 +45,7 @@ export async function search(
   const p = parse(searchInput, { q, ...opts });
   const ws = words(p.q);
   if (!ws.length) return [];
-  const kinds = new Set<SearchKind>(p.types?.length ? p.types : ["task", "document", "decision"]);
+  const kinds = new Set<SearchKind>(p.types?.length ? p.types : ["task", "document", "decision", "canvas"]);
   const db = await getDb();
   const cap = 200;
   const arch = { includeArchived: p.includeArchived };
@@ -133,6 +134,34 @@ export async function search(
         type: null,
         archived: !!d.archivedAt,
         score: score(p.q, ws, d.ref, d.title, body),
+      });
+    }
+  }
+  if (kinds.has("canvas")) {
+    const rows = await db
+      .select({ c: canvases, sp: spaceRefCols })
+      .from(canvases)
+      .innerJoin(spaces, eq(spaces.id, canvases.spaceId))
+      .where(
+        and(
+          spaceScope(access, canvases.spaceId, p.spaces),
+          archivedFilter(canvases.archivedAt, arch),
+          allWordsMatch(p.q, [canvases.ref, canvases.title, canvases.description]),
+        ),
+      )
+      .orderBy(desc(canvases.updatedAt))
+      .limit(cap);
+    for (const { c, sp } of rows) {
+      out.push({
+        kind: "canvas",
+        ref: c.ref,
+        title: c.title,
+        snippet: snippet(c.description, ws),
+        space: toSpaceRef(sp),
+        status: null,
+        type: null,
+        archived: !!c.archivedAt,
+        score: score(p.q, ws, c.ref, c.title, c.description),
       });
     }
   }

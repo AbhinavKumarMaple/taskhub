@@ -4,6 +4,8 @@ import { getDb, type DbOrTx } from "../db";
 import {
   activity,
   attachments,
+  canvasElements,
+  canvases,
   checklistItems,
   comments,
   deploymentEvents,
@@ -41,6 +43,7 @@ import type {
   DepNode,
   Settings,
   StatusEvent,
+  TaskCanvasLink,
   TaskFull,
   TaskList,
   TaskLite,
@@ -59,6 +62,7 @@ import {
   toSpaceRef,
   withTx,
 } from "./context";
+import { canvasRead } from "./canvas-db";
 import { loadSettings } from "./settings";
 import { fieldList } from "@/lib/field-labels";
 
@@ -373,7 +377,7 @@ async function directDepRefs(q: DbOrTx, taskId: number): Promise<string[]> {
 async function loadFull(q: DbOrTx, access: Access, ref: string): Promise<TaskFull> {
   const t = await loadTask(q, access, ref);
   const settings = await loadSettings(q);
-  const [[summary], checks, childRows, parentRow, edges, commentRows, activityRows, trailRows, fileRows, deployRows] = await Promise.all([
+  const [[summary], checks, childRows, parentRow, edges, commentRows, activityRows, trailRows, fileRows, deployRows, canvasRows] = await Promise.all([
     summariesByIds(q, [t.id], settings),
     q.select().from(checklistItems).where(eq(checklistItems.taskId, t.id)).orderBy(asc(checklistItems.position), asc(checklistItems.id)),
     baseSelect(q).where(eq(tasks.parentId, t.id)).orderBy(refSortKey),
@@ -416,7 +420,30 @@ async function loadFull(q: DbOrTx, access: Access, ref: string): Promise<TaskFul
         ),
       )
       .orderBy(asc(deploymentEvents.id)),
+    // Found through canvas_elements_task_idx: the filter must stay `props->>'task' = $1 and deleted_at is null`.
+    // Inside `canvasRead`, so a database error from canvas rows is logged by its code only (11.4).
+    canvasRead(`links of ${t.ref}`, async () =>
+      q
+        .select({ ref: canvases.ref, title: canvases.title, id: canvasElements.id, kind: canvasElements.kind, frame: canvasElements.frame })
+        .from(canvasElements)
+        .innerJoin(canvases, eq(canvases.id, canvasElements.canvasId))
+        .where(
+          and(
+            sql`${canvasElements.props}->>'task' = ${t.ref}`,
+            isNull(canvasElements.deletedAt),
+            inArray(canvasElements.kind, ["frame", "compare"]),
+            eq(canvases.spaceId, t.spaceId),
+            isNull(canvases.archivedAt),
+          ),
+        )
+        .orderBy(asc(canvases.id), asc(canvasElements.createdAt), asc(canvasElements.id)),
+    ),
   ]);
+  const canvasLinks = new Map<string, TaskCanvasLink>();
+  for (const c of canvasRows) {
+    const frame = c.kind === "frame" ? c.id : c.frame;
+    if (!canvasLinks.has(`${c.ref}\n${frame}`)) canvasLinks.set(`${c.ref}\n${frame}`, { ref: c.ref, title: c.title, frame });
+  }
   const involved = new Set<number>();
   for (const e of edges) {
     involved.add(e.taskId);
@@ -455,6 +482,7 @@ async function loadFull(q: DbOrTx, access: Access, ref: string): Promise<TaskFul
     ),
     attachments: fileRows.map((a) => toAttachment(t.ref, a)),
     deployHistory: deployRows.map(toDeploymentEvent),
+    canvases: [...canvasLinks.values()],
     activity: activityRows as Activity[],
   };
 }

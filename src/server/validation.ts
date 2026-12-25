@@ -308,9 +308,14 @@ export const listEntitiesInput = z
 export type ListEntitiesInput = z.input<typeof listEntitiesInput>;
 
 // ── Search / stats / activity ────────────────────────────────────────────────
-export const SEARCH_KINDS = ["task", "document", "decision"] as const;
+export const SEARCH_KINDS = ["task", "document", "decision", "canvas"] as const;
 export const searchInput = z.object({
-  q: z.string().trim().max(500),
+  // Postgres refuses U+0000 and an unpaired surrogate in a query value.
+  q: z
+    .string()
+    .trim()
+    .max(500)
+    .refine((v) => !v.includes("\u0000") && v.isWellFormed(), "holds a character that cannot be searched for"),
   types: z.array(z.enum(SEARCH_KINDS)).optional(),
   spaces: stringOrList.optional(),
   includeArchived: bool.optional(),
@@ -325,7 +330,7 @@ export const listActivityInput = z
     entityRef: z
       .string()
       .trim()
-      .transform((s) => (/^(t|m|doc|dec)-\d/i.test(s) ? s.toUpperCase() : s))
+      .transform((s) => (/^(t|m|doc|dec|cv)-\d/i.test(s) ? s.toUpperCase() : s))
       .optional(),
     actor: z.string().trim().min(1).optional(),
     limit: int(1, 200).optional(),
@@ -367,3 +372,6 @@ export const updateSettingsInput = z.object({
     .optional(),
 });
 export type UpdateSettingsInput = z.input<typeof updateSettingsInput>;
+
+// ── Canvas ───────────────────────────────────────────────────────────────────
+export * from "./validation-canvas";

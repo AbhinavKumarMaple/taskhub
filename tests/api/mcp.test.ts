@@ -62,8 +62,11 @@ describe("MCP endpoint", () => {
       "task_comment", "task_deploy", "task_rollback", "deployments", "search", "board", "milestone_create", "milestone_list", "milestone_edit", "doc_create",
       "doc_list", "doc_view", "doc_edit", "decision_create", "decision_list", "decision_view", "decision_edit",
       "activity", "statistics",
+      "canvas_list", "canvas_create", "canvas_view", "canvas_edit", "canvas_frame_set", "canvas_compare", "canvas_asset", "canvas_share",
+      "canvas_version",
     ].sort();
     expect(names).toEqual(expected);
+    expect(names).toHaveLength(42);
     const taskCreate = tools.find((t) => t.name === "task_create")!;
     expect(Object.keys(taskCreate.inputSchema.properties ?? {})).toEqual(
       expect.arrayContaining(["space_key", "actor", "title", "parent", "acceptance_criteria"]),

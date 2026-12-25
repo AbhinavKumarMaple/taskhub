@@ -1,6 +1,6 @@
 import { and, desc, eq, inArray, isNull, lt, max, sql } from "drizzle-orm";
 import { getDb } from "../db";
-import { activity, decisions, documents, milestones, tasks } from "../db/schema";
+import { activity, canvases, decisions, documents, milestones, tasks } from "../db/schema";
 import { listActivityInput, parse } from "../validation";
 import type { Access, Activity, ActivityPage, NavCounts } from "@/lib/types";
 import { assertSpace, effectiveSpaces, spaceScope } from "./context";
@@ -93,13 +93,13 @@ export async function getNavCounts(access: Access, input: { spaces?: string[] } 
     })
     .from(tasks)
     .where(scopeT);
-  const count = async (table: typeof milestones | typeof documents | typeof decisions) => {
+  const count = async (table: typeof milestones | typeof documents | typeof decisions | typeof canvases) => {
     const [r] = await db
       .select({ n: sql<number>`count(*)::int` })
       .from(table)
       .where(and(spaceScope(access, table.spaceId, input.spaces), isNull(table.archivedAt)));
     return r.n;
   };
-  const [m, d, dec] = await Promise.all([count(milestones), count(documents), count(decisions)]);
-  return { ...t, milestones: m, documents: d, decisions: dec };
+  const [m, d, dec, cv] = await Promise.all([count(milestones), count(documents), count(decisions), count(canvases)]);
+  return { ...t, milestones: m, documents: d, decisions: dec, canvases: cv };
 }

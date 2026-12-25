@@ -10,7 +10,7 @@ export type SpaceColor = (typeof SPACE_COLORS)[number];
 export const DECISION_STATUSES = ["proposed", "accepted", "rejected", "superseded"] as const;
 export type DecisionStatus = (typeof DECISION_STATUSES)[number];
 
-export type EntityType = "task" | "milestone" | "document" | "decision" | "space" | "settings";
+export type EntityType = "task" | "milestone" | "document" | "decision" | "space" | "settings" | "canvas";
 export type ActivityAction =
   | "created"
   | "updated"
@@ -194,9 +194,14 @@ export type TaskFull = TaskSummary & {
   attachments: Attachment[];
   /** Oldest first: every deploy and roll-back, per environment. */
   deployHistory: DeploymentEvent[];
+  /** Canvases of the task's Space that hold a live frame or comparison for this task. */
+  canvases: TaskCanvasLink[];
   /** Newest first, up to 100. */
   activity: Activity[];
 };
+
+/** `frame` is the key to open the canvas at, or null for a comparison that is in no frame. */
+export type TaskCanvasLink = { ref: string; title: string; frame: string | null };
 
 export type TaskList = { items: TaskSummary[]; total: number };
 
@@ -238,7 +243,7 @@ export type DecisionSummary = {
 };
 export type DecisionFull = DecisionSummary & { context: string; decision: string; consequences: string };
 
-export type SearchKind = "task" | "document" | "decision";
+export type SearchKind = "task" | "document" | "decision" | "canvas";
 export type SearchResult = {
   kind: SearchKind;
   ref: string;
@@ -283,4 +288,9 @@ export type NavCounts = {
   milestones: number;
   documents: number;
   decisions: number;
+  /** Canvases that are not archived. */
+  canvases: number;
 };
+
+// Type-only, so this file and ./canvas/types can import each other without a runtime cycle.
+export type * from "./canvas/types";

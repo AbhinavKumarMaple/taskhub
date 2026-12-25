@@ -10,7 +10,7 @@ import { Select } from "@/components/ui/input";
 import { EmptyState } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { formatDate, formatDateTime } from "@/lib/format";
-import { decisionHref, documentHref, href, taskHref, withParams } from "@/lib/nav";
+import { canvasHref, decisionHref, documentHref, href, taskHref, withParams } from "@/lib/nav";
 import { loadActivityAction } from "@/server/actions/lists-actions";
 import type { Activity, SpaceRef } from "@/lib/types";
 import { Diff } from "@/components/task/activity-timeline";
@@ -37,6 +37,8 @@ function entityLink(a: Activity, space: string | null): string | null {
       return documentHref(a.entityRef, space);
     case "decision":
       return decisionHref(a.entityRef, space);
+    case "canvas":
+      return canvasHref(a.entityRef, space);
     case "milestone":
       return href("/milestones", {}, space);
     case "space":

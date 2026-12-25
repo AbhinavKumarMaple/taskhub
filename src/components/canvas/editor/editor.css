@@ -1,0 +1,319 @@
+/*
+ * The canvas editor (docs/canvas/SPEC.md 8.5 to 8.7). Loaded with the editor chunk only. The rules
+ * are unlayered, so they win over React Flow's base.css, which sits in @layer xyflow. Sizes that must
+ * stay the same on screen are divided by --cv-zoom, which the editor sets on its root with every move
+ * of the view.
+ */
+.cv-editor {
+  --cv-zoom: 1;
+  --cv-bx: 0px;
+  --cv-by: 0px;
+  background-color: var(--bg);
+  /* The dots of the static view, at the same places. */
+  background-image: radial-gradient(circle, var(--border) 1px, transparent 1.5px);
+  background-size: max(12px, calc(24px * var(--cv-zoom))) max(12px, calc(24px * var(--cv-zoom)));
+  background-position: var(--cv-bx) var(--cv-by);
+}
+.cv-editor .react-flow {
+  background: transparent;
+}
+.cv-editor svg text {
+  text-rendering: geometricPrecision;
+}
+.cv-editor .react-flow__attribution {
+  background: color-mix(in srgb, var(--surface) 80%, transparent);
+  color: var(--fg-subtle);
+}
+.cv-editor .react-flow__attribution a {
+  color: inherit;
+}
+
+/* Nodes. React Flow draws the wrapper, the element component fills it. */
+.cv-editor .react-flow__node {
+  cursor: default;
+  border-radius: 4px;
+}
+.cv-editor .react-flow__node.draggable {
+  cursor: move;
+}
+.cv-editor .react-flow__node:focus,
+.cv-editor .react-flow__edge:focus {
+  outline: none;
+}
+.cv-editor .react-flow__node:focus-visible {
+  outline: calc(2px / var(--cv-zoom)) solid var(--ring);
+  outline-offset: calc(4px / var(--cv-zoom));
+}
+.cv-editor .react-flow__node.selected > .cv-node {
+  outline: calc(1.5px / var(--cv-zoom)) solid var(--accent);
+  outline-offset: calc(1px / var(--cv-zoom));
+}
+.cv-editor .cv-node[data-cv-new] {
+  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
+  outline-offset: calc(3px / var(--cv-zoom));
+}
+.cv-editor .cv-node[data-cv-mark] {
+  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
+  outline-offset: calc(3px / var(--cv-zoom));
+  animation: cv-mark 3s ease-out forwards;
+}
+.cv-editor .cv-node[data-cv-over] {
+  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
+  outline-offset: 0;
+}
+@media (prefers-reduced-motion: reduce) {
+  .cv-editor .cv-node[data-cv-mark] {
+    animation: none;
+  }
+}
+
+/* The rectangle React Flow lays over a box selection would catch every click on the selected nodes. Each node shows its own outline instead. */
+.cv-editor .react-flow__nodesselection {
+  display: none;
+}
+.cv-editor .react-flow__selection {
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  border: 1px solid var(--accent);
+}
+
+/* A frame is selected and dragged by its title bar and its border only. Its body takes no pointer
+   events, so a click there clears the selection and a drag there draws a selection box. */
+.cv-editor .react-flow__node-frame {
+  pointer-events: none !important;
+}
+.cv-frame-bar,
+.cv-frame-edge {
+  position: absolute;
+  pointer-events: auto;
+  cursor: move;
+}
+/* The frame's resize handles take the pointer too, above the border they sit on. */
+.cv-editor .react-flow__node-frame .cv-resize {
+  pointer-events: auto;
+}
+.cv-frame-bar {
+  inset: 0 0 auto 0;
+  height: 40px;
+}
+.cv-frame-edge[data-side="left"] {
+  inset: 40px auto 0 calc(-4px / var(--cv-zoom));
+  width: calc(8px / var(--cv-zoom));
+}
+.cv-frame-edge[data-side="right"] {
+  inset: 40px calc(-4px / var(--cv-zoom)) 0 auto;
+  width: calc(8px / var(--cv-zoom));
+}
+.cv-frame-edge[data-side="bottom"] {
+  inset: auto 0 calc(-4px / var(--cv-zoom)) 0;
+  height: calc(8px / var(--cv-zoom));
+}
+
+/* Resize handles sit on the box itself: drawn at 10 px, with a 44 px target for touch. */
+.cv-editor .react-flow__resize-control.handle.cv-resize {
+  width: calc(10px / var(--cv-zoom));
+  height: calc(10px / var(--cv-zoom));
+  border: calc(1.5px / var(--cv-zoom)) solid var(--accent);
+  border-radius: calc(2px / var(--cv-zoom));
+  background: var(--surface);
+  z-index: 6;
+}
+/* A 24 px target with a pointer, 44 px with touch (8.4). */
+.cv-editor .react-flow__resize-control.handle.cv-resize::before {
+  content: "";
+  position: absolute;
+  inset: calc(-7px / var(--cv-zoom));
+}
+@media (pointer: coarse) {
+  .cv-editor .react-flow__resize-control.handle.cv-resize::before {
+    inset: calc(-17px / var(--cv-zoom));
+  }
+}
+
+/* Below 50 percent an element is a few pixels across. Only its corner handles show then, with the
+   target no larger than the handle, so the body between them can still be pressed and dragged. */
+.cv-editor[data-cv-far] .react-flow__resize-control.handle.cv-resize::before {
+  inset: 0;
+}
+.cv-editor[data-cv-far] .react-flow__node:not(.react-flow__node-frame) .cv-resize.top:not(.left):not(.right),
+.cv-editor[data-cv-far] .react-flow__node:not(.react-flow__node-frame) .cv-resize.bottom:not(.left):not(.right),
+.cv-editor[data-cv-far] .react-flow__node:not(.react-flow__node-frame) .cv-resize.left:not(.top):not(.bottom),
+.cv-editor[data-cv-far] .react-flow__node:not(.react-flow__node-frame) .cv-resize.right:not(.top):not(.bottom) {
+  display: none;
+}
+
+/* Connection handles: 12 px dots, 16 screen px outside the middle of each side, so they never share a
+   point with a resize handle. The element around each dot keeps the pointer on the node on its way out. */
+.cv-connect {
+  position: absolute;
+  z-index: 5;
+  width: calc(24px / var(--cv-zoom));
+  height: calc(22px / var(--cv-zoom));
+  opacity: 0;
+  /* Only a handle that shows takes the pointer: a hidden one would catch a press on the element beside it. */
+  pointer-events: none;
+  cursor: crosshair;
+  touch-action: none;
+}
+.cv-connect::after {
+  content: "";
+  position: absolute;
+  width: calc(12px / var(--cv-zoom));
+  height: calc(12px / var(--cv-zoom));
+  border: calc(1.5px / var(--cv-zoom)) solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+}
+.cv-connect[data-side="top"] {
+  left: calc(50% - 12px / var(--cv-zoom));
+  bottom: calc(100% + 6px / var(--cv-zoom));
+}
+.cv-connect[data-side="top"]::after {
+  left: calc(6px / var(--cv-zoom));
+  bottom: calc(4px / var(--cv-zoom));
+}
+.cv-connect[data-side="bottom"] {
+  left: calc(50% - 12px / var(--cv-zoom));
+  top: calc(100% + 6px / var(--cv-zoom));
+}
+.cv-connect[data-side="bottom"]::after {
+  left: calc(6px / var(--cv-zoom));
+  top: calc(4px / var(--cv-zoom));
+}
+.cv-connect[data-side="left"],
+.cv-connect[data-side="right"] {
+  width: calc(22px / var(--cv-zoom));
+  height: calc(24px / var(--cv-zoom));
+  top: calc(50% - 12px / var(--cv-zoom));
+}
+.cv-connect[data-side="left"] {
+  right: calc(100% + 6px / var(--cv-zoom));
+}
+.cv-connect[data-side="left"]::after {
+  right: calc(4px / var(--cv-zoom));
+  top: calc(6px / var(--cv-zoom));
+}
+.cv-connect[data-side="right"] {
+  left: calc(100% + 6px / var(--cv-zoom));
+}
+.cv-connect[data-side="right"]::after {
+  left: calc(4px / var(--cv-zoom));
+  top: calc(6px / var(--cv-zoom));
+}
+.cv-editor .react-flow__node.selected .cv-connect {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: hover) {
+  .cv-editor .react-flow__node:hover .cv-connect {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.cv-editor[data-tool]:not([data-tool="select"]) .cv-connect {
+  display: none;
+}
+
+/* React Flow needs a handle on a node to give its edges a place. Ours are never seen or used. */
+.cv-editor .react-flow__handle.cv-rf-handle {
+  width: 1px;
+  height: 1px;
+  min-width: 0;
+  min-height: 0;
+  border: 0;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* Connectors: the line of the static view, with a 20 px wide line to click. */
+.cv-edge-hit {
+  stroke: transparent;
+  stroke-width: calc(20px / var(--cv-zoom));
+  pointer-events: stroke;
+  cursor: pointer;
+}
+.cv-edge-selected {
+  stroke: var(--accent);
+  stroke-width: calc(5px / var(--cv-zoom));
+  stroke-linejoin: round;
+  opacity: 0.35;
+  pointer-events: none;
+}
+.cv-editor .react-flow__edge:focus-visible .cv-edge-hit {
+  stroke: color-mix(in srgb, var(--ring) 45%, transparent);
+  stroke-width: calc(8px / var(--cv-zoom));
+}
+/* The handle at each end of a selected connector: a 12 px dot centred on the end, with a 44 px target for touch. */
+.cv-overlay.cv-edge-end {
+  width: calc(12px / var(--cv-zoom));
+  height: calc(12px / var(--cv-zoom));
+  margin: calc(-6px / var(--cv-zoom)) 0 0 calc(-6px / var(--cv-zoom));
+  border: calc(1.5px / var(--cv-zoom)) solid var(--accent);
+  border-radius: 50%;
+  background: var(--surface);
+  pointer-events: auto;
+  cursor: grab;
+  touch-action: none;
+}
+@media (pointer: coarse) {
+  .cv-overlay.cv-edge-end::before {
+    content: "";
+    position: absolute;
+    inset: calc(-16px / var(--cv-zoom));
+  }
+}
+/* Labels are drawn above every element, as in the static view. */
+.cv-editor .react-flow__edgelabel-renderer {
+  z-index: 9000000;
+}
+
+.cv-badge {
+  width: 20px;
+  height: 20px;
+  transform: scale(calc(1 / var(--cv-zoom)));
+}
+.cv-inline-text {
+  border: 0;
+  outline: calc(2px / var(--cv-zoom)) solid var(--ring);
+  outline-offset: 0;
+}
+.cv-inline-text:focus-visible {
+  outline: calc(2px / var(--cv-zoom)) solid var(--ring);
+}
+
+/* What is drawn in canvas coordinates above the nodes: uploads on their way, and a connector being drawn. */
+.cv-overlay {
+  position: absolute;
+  z-index: 9500000;
+  pointer-events: none;
+}
+.cv-connect-line {
+  stroke: var(--accent);
+  stroke-width: calc(1.5px / var(--cv-zoom));
+  stroke-dasharray: calc(6px / var(--cv-zoom)) calc(4px / var(--cv-zoom));
+  fill: none;
+}
+
+.cv-editor[data-tool="frame"] .react-flow__pane,
+.cv-editor[data-tool="note"] .react-flow__pane,
+.cv-editor[data-tool="shape"] .react-flow__pane,
+.cv-editor[data-tool="connector"] .react-flow__pane,
+.cv-editor[data-tool="frame"] .react-flow__node,
+.cv-editor[data-tool="note"] .react-flow__node,
+.cv-editor[data-tool="shape"] .react-flow__node,
+.cv-editor[data-tool="connector"] .react-flow__node,
+.cv-editor[data-tool="frame"] .cv-frame-bar,
+.cv-editor[data-tool="note"] .cv-frame-bar,
+.cv-editor[data-tool="shape"] .cv-frame-bar {
+  cursor: crosshair;
+}
+.cv-editor[data-tool="hand"] .react-flow__pane,
+.cv-editor[data-cv-pan] .react-flow__pane {
+  cursor: grab;
+}
+/* With the Hand tool, or with Space held, every drag pans: nothing on the canvas takes the pointer (8.5, 8.6). */
+.cv-editor[data-cv-pan] .react-flow__nodes *,
+.cv-editor[data-cv-pan] .react-flow__edges *,
+.cv-editor[data-cv-pan] .react-flow__edgelabel-renderer *,
+.cv-editor[data-cv-pan] .react-flow__viewport-portal * {
+  pointer-events: none !important;
+}

@@ -5,7 +5,11 @@
 import type { Access } from "@/lib/types";
 import { getApiAccess } from "@/server/auth";
 import { unstable_rethrow } from "next/navigation";
-import { errorResponse, Invalid } from "@/server/errors";
+import { errorResponse, Forbidden, Invalid } from "@/server/errors";
+import { readLimited } from "@/server/request-body";
+import { assertAppHost, requestHost } from "@/server/share-origin";
+
+export { ASSET_CSP, assetResponse, type AssetBody } from "@/server/asset-response";
 
 export type ApiContext<P> = {
   req: Request;
@@ -28,7 +32,12 @@ export function camelKey(k: string): string {
 export function camelize(obj: unknown): Record<string, unknown> {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return {};
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(obj)) out[camelKey(k)] = v;
+  for (const [k, v] of Object.entries(obj)) {
+    const key = camelKey(k);
+    // Assigning to "__proto__" would swap the prototype: the key would vanish and its fields would read as the body's own.
+    if (key === "__proto__") Object.defineProperty(out, key, { value: v, enumerable: true, writable: true, configurable: true });
+    else out[key] = v;
+  }
   return out;
 }
 
@@ -73,9 +82,13 @@ export function oneParam(v: string | string[] | undefined): string | undefined {
   return Array.isArray(v) ? v[v.length - 1] : v;
 }
 
-/** JSON body as a camelCased object. Empty body → {}. Bad JSON → 400. */
-export async function readBody(req: Request): Promise<Record<string, unknown>> {
-  const text = await req.text();
+/**
+ * JSON body as a camelCased object. Empty body → {}. Bad JSON → 400.
+ * `assertBytes` throws for a body that is too large. With it the body is read through `readLimited`,
+ * so one that is over the limit is never held in memory, with or without a `Content-Length`.
+ */
+export async function readBody(req: Request, assertBytes?: (bytes: number) => void): Promise<Record<string, unknown>> {
+  const text = assertBytes ? new TextDecoder().decode(await readLimited(req, assertBytes)) : await req.text();
   if (!text.trim()) return {};
   let data: unknown;
   try {
@@ -88,6 +101,26 @@ export async function readBody(req: Request): Promise<Record<string, unknown>> {
 }
 
 /**
+ * The owner cookie is sent by the browser on its own, so a write that carries it must come from the
+ * app's own pages: `sameSite=lax` lets a same-site page through, and the body is parsed whatever its
+ * Content-Type, so a plain HTML form could post one. Requests with the agent token are not checked.
+ */
+function assertSameOrigin(req: Request): void {
+  const site = req.headers.get("sec-fetch-site");
+  const origin = req.headers.get("origin");
+  const foreign = (site !== null && site !== "same-origin" && site !== "none") || (origin !== null && hostOf(origin) !== requestHost(req));
+  if (foreign) throw new Forbidden("Cross-site request refused");
+}
+
+function hostOf(origin: string): string | null {
+  try {
+    return new URL(origin).host.toLowerCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Wraps a route: resolves Access (owner cookie, or Bearer AGENT_TOKEN + X-Space-Key / `space_key`),
  * runs `fn`, and returns its result as JSON (or the Response it returns). Errors → `{error:{code,message}}`.
  */
@@ -97,8 +130,10 @@ export function api<P = Record<string, never>>(
 ) {
   return async (req: Request, ctx?: RouteCtx<P>): Promise<Response> => {
     try {
+      assertAppHost(req);
       const url = new URL(req.url);
       const access = await getApiAccess(req, { spaceKeys: url.searchParams.get("space_key") ?? undefined });
+      if (access.spaces === "all" && req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
       const params = ctx ? await ctx.params : ({} as P);
       const out = await fn({ req, url, access, params, query: queryObject(url) });
       if (out instanceof Response) return out;
@@ -112,4 +147,9 @@ export function api<P = Record<string, never>>(
 
 export function textResponse(text: string, contentType = "text/plain; charset=utf-8"): Response {
   return new Response(text, { headers: { "content-type": contentType, ...NO_STORE } });
+}
+
+/** JSON with a status the route picks at request time, such as 200 for a create that found the thing already there. */
+export function jsonResponse(body: unknown, status = 200): Response {
+  return Response.json(body, { status, headers: NO_STORE });
 }

@@ -9,6 +9,7 @@ import {
   Link2,
   Maximize2,
   MoreHorizontal,
+  Presentation,
   RotateCcw,
   Trash2,
 } from "lucide-react";
@@ -36,7 +37,7 @@ import { Select } from "@/components/ui/input";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import { formatDate, formatDateTime, formatDue } from "@/lib/format";
-import { href, taskHref, withParams } from "@/lib/nav";
+import { canvasHref, href, taskHref, withParams } from "@/lib/nav";
 import type { TaskFull } from "@/lib/types";
 import type { UpdateTaskInput } from "@/server/validation";
 import { ActivityTimeline } from "./activity-timeline";
@@ -518,7 +519,28 @@ export function TaskDetail({ data: incoming, mode = "page", onDeleted }: TaskDet
 
   const activity = <ActivityTimeline items={task.activity} />;
   const trail = <StatusTrail events={task.statusHistory} settings={settings} />;
-  const screenshots = <Attachments taskRef={ref} items={task.attachments} onChanged={reload} />;
+  const screenshots = (
+    <div className="flex min-w-0 flex-col gap-2">
+      <Attachments taskRef={ref} items={task.attachments} onChanged={reload} />
+      {task.canvases.length > 0 && (
+        <ul aria-label="Canvases" className="flex flex-wrap gap-1.5">
+          {task.canvases.map((c) => (
+            <li key={`${c.ref} ${c.frame ?? ""}`} className="min-w-0">
+              <Link
+                href={`${canvasHref(c.ref, space)}${c.frame ? `#frame=${encodeURIComponent(c.frame)}` : ""}`}
+                title={`Open ${c.ref} ${c.title}`}
+                className="inline-flex h-6 max-w-full items-center gap-1.5 rounded-full border border-border px-2 text-xs text-fg-muted hover:border-border-strong hover:text-accent"
+              >
+                <Presentation className="size-3 shrink-0" aria-hidden />
+                <span className="font-mono">{c.ref}</span>
+                <span className="truncate">{c.title}</span>
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
   const deployment = (
     <Deployments
       taskRef={ref}

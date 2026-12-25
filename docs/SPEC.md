@@ -16,6 +16,11 @@ runs on Vercel. Private project. Never mention any company or client in code, se
   Space's key is how the owner shares tasks between chats. There are no user accounts.
 - **Actor**: free-text name recorded in the activity log: `owner` for the web app; for chats the `actor` argument
   (MCP) or `X-Actor` header (REST), default `chat`.
+- **Canvas**: a sheet of elements (frames, notes, shapes, connectors, images, comparisons, charts) in one Space,
+  with a ref `CV-<n>`. Chats post before and after screenshots and flowcharts to it, the owner edits it in the
+  app, and a share link opens one canvas without signing in. Its whole contract is `docs/canvas/SPEC.md`; this
+  file only lists where it touches the rest. A share link visitor writes as the actor `guest:<name>`, and a chat
+  cannot record itself as `owner` or as `guest:…`.
 
 ## Item kinds (same rules the owner already uses)
 
@@ -52,10 +57,14 @@ statuses `To Do`, `In Progress`, `Done` (the last one is the terminal status); t
 - `decisions`: `id`, `ref` (`DEC-<n>`), `spaceId`, `title`, `status` (`proposed|accepted|rejected|superseded`),
   `context`, `decision`, `consequences`, `createdAt`, `updatedAt`, `archivedAt`.
 - `login_failures`: `client` (IP), `count`, `windowStart` — the owner sign-in rate limit (10 per 15 min).
-- `activity`: `id`, `spaceId`, `entityType` (`task|milestone|document|decision|space|settings`), `entityRef`,
+- `canvases`, `canvas_elements`, `canvas_assets`, `canvas_versions`, `canvas_shares`: see `docs/canvas/SPEC.md`
+  section 3. Canvas refs are `CV-<n>` from a global counter.
+- `activity`: `id`, `spaceId`, `entityType` (`task|milestone|document|decision|space|settings|canvas`), `entityRef`,
   `action` (`created|updated|status|archived|restored|deleted|commented|promoted|demoted|moved`), `actor`,
   `summary` (one human sentence), `changes jsonb` (field → {from,to}), `createdAt`. This replaces git history:
-  every write records one row. Deleting a task keeps its activity rows.
+  every write records one row. Deleting a task keeps its activity rows. Canvas bends this on purpose: element
+  writes by the owner record no row, a chat's batch records one, and a guest's edits record at most one per link
+  per hour, because every open board tab polls the newest activity id (`docs/canvas/SPEC.md` 5.15).
 
 Refs are unique across the whole database, so "T-12" means one task everywhere.
 
@@ -89,7 +98,13 @@ Required operations (names are a guide; keep them consistent):
   deleted first), `promoteDraft`, `demoteTask`, `cleanupDone(olderThanDays)` (archives Done tasks),
   `addComment`, `exportBoardMarkdown(filters)`.
 - milestones, documents, decisions: create, list, get, update, archive, restore.
-- `search(access, q, {types})` across tasks (ref, title, description, notes), documents and decisions — Postgres
+- canvases: `createCanvas`, `listCanvases`, `getCanvas`, `updateCanvas`, `archiveCanvas`, `restoreCanvas`,
+  `deleteCanvas` (owner only), `applyOps` (the one write path for elements), `replaceFrame`, `removeFrame`,
+  `setCompare`, `getOutline`, `getElements`, `getChanges`, `addCanvasAsset`, `saveVersion`, `listVersions`,
+  `restoreVersion`, `createShare`, `listShares`, `updateShare`, `revokeShare`, and the share functions that take
+  a resolved link and never an `Access` (`docs/canvas/SPEC.md` section 5).
+- `search(access, q, {types})` across tasks (ref, title, description, notes), documents, decisions and canvases
+  (ref, title and description; not the text of elements) — Postgres
   `ILIKE` per word, every word must match in any order (word order must not matter), ranked title > body.
 - `statistics(access, filters)`: counts by status/type/priority, completion %, created/completed per week
   (last 8 weeks), oldest open items, waiting items.
@@ -119,24 +134,31 @@ Required operations (names are a guide; keep them consistent):
 `POST /spaces` (create; returns key) · `GET /spaces` (the key's Spaces) · `GET /tasks` (filters as query
 params) · `POST /tasks` · `GET|PATCH|DELETE /tasks/{ref}` · `POST /tasks/{ref}/archive|restore|promote|demote|comments`
 · `POST /tasks/move` · `GET /search?q=` · `GET|POST /milestones`, `/documents`, `/decisions` and `/{ref}` variants
-· `GET /statistics` · `GET /activity` · `GET /board.md` (markdown export). Errors: `{error:{code,message}}` with
-401/404/400/409.
+· `GET /statistics` · `GET /activity` · `GET /board.md` (markdown export) · `/canvases` and everything under
+`/canvases/{ref}` (outline, elements, ops, frames, compare, assets, versions, shares). Errors:
+`{error:{code,message}}` with 401/404/400/409, plus 403, 429 and 503 for Canvas.
+
+Public share routes sit under `/api/share/{token}`, outside `/api/v1`: no agent token, no owner cookie, one
+canvas per token (`docs/canvas/SPEC.md` 6.7).
 
 ## MCP endpoint (`src/app/api/[transport]/route.ts` via `mcp-handler`, Streamable HTTP at `/api/mcp`)
 
 Tools (snake_case, every tool except `space_create` and `instructions` takes `space_key`; optional `actor`):
 `instructions` (returns the tracking rules text from `src/server/instructions.ts`), `space_create`,
 `space_info`, `task_create`, `task_list`, `task_view`, `task_edit`, `task_move`, `task_archive`,
-`task_restore`, `task_delete`, `draft_create`, `draft_promote`, `task_demote`, `task_comment`, `search`,
-`board` (columns with cards, text), `milestone_create|list|edit`, `doc_create|list|view|edit`,
-`decision_create|list|view|edit`, `activity`, `statistics`. Tool results are concise text plus structured
-JSON. Claude Code connects with:
+`task_restore`, `task_delete`, `draft_create`, `draft_promote`, `task_demote`, `task_comment`, `task_deploy`,
+`task_rollback`, `deployments`, `search`, `board` (columns with cards, text), `milestone_create|list|edit`,
+`doc_create|list|view|edit`, `decision_create|list|view|edit`, `activity`, `statistics`, and for Canvas
+`canvas_list`, `canvas_create`, `canvas_view`, `canvas_edit`, `canvas_frame_set`, `canvas_compare`,
+`canvas_asset`, `canvas_share`, `canvas_version`: 42 tools. Tool results are concise text plus structured
+JSON; the canvas write tools keep the outline in the text only. Image files never go through tool arguments.
+Claude Code connects with:
 `claude mcp add --transport http taskhub https://<host>/api/mcp --header "Authorization: Bearer <AGENT_TOKEN>"`.
 
 ## Web app pages (App Router, `src/app/(app)/*`; read Next 16 docs for cacheComponents / dynamic rendering)
 
 Shell: left sidebar (app name, Space switcher "All Spaces" + each Space with its colour dot, nav: Board, All
-tasks, Drafts, Archive, Milestones, Documents, Decisions, Statistics, Activity, Spaces, Settings, Connect),
+tasks, Drafts, Archive, Milestones, Documents, Decisions, Canvases, Statistics, Activity, Spaces, Settings, Connect),
 counts beside nav items, ⌘K search palette, light/dark toggle (system default, remembered), sign out. The
 selected Space is the `space` query param, kept across nav links.
 
@@ -161,6 +183,9 @@ selected Space is the `space` query param, kept across nav links.
 - `/milestones` — list with progress bars; create/edit/archive; board grouping uses them.
 - `/documents`, `/documents/[ref]` — markdown docs per Space, create/edit/preview/archive.
 - `/decisions`, `/decisions/[ref]` — ADR-style (status chip, context, decision, consequences), create/edit.
+- `/canvases`, `/canvases/[ref]` — the list of canvases and one canvas: a static view to read, an editor to
+  change it, versions and share links (`docs/canvas/SPEC.md` section 8).
+- `/share/[token]` — one canvas for a visitor who is not signed in. The only page outside the session check.
 - `/statistics` — totals, by status/type/priority (bars), completion %, weekly created vs completed (last 8
   weeks), waiting items, oldest open items.
 - `/activity` — global timeline, filter by Space and actor, infinite "load more".
@@ -168,8 +193,8 @@ selected Space is the `space` query param, kept across nav links.
   regenerate key (confirm), rename, archive/restore, task counts.
 - `/settings` — edit statuses (order = board columns), types, priorities, labels, DoD defaults; rename safely.
 - `/connect` — how to connect a chat: the `claude mcp add …` command with the host filled in (token masked
-  with reveal/copy), REST `curl` examples, and the tracking rules text (from `instructions.ts`) with a copy
-  button to paste into a global CLAUDE.md.
+  with reveal/copy), REST `curl` examples, a Canvas paragraph for a chat's instructions, and the tracking rules
+  text (from `instructions.ts`) with a copy button to paste into a global CLAUDE.md.
 
 ## Look and feel
 
@@ -185,4 +210,5 @@ visible focus ring. Works at 1440 px and down to 768 px (sidebar collapses).
   `npm run build` all pass.
 - Access control is tested: a chat with key A can never read, list, search, count or modify Space B.
 - README.md: what it is, local run (`npm i && npm run dev`, sign in with `dev`), deploy to Vercel + Neon
-  step by step (env vars `DATABASE_URL`, `OWNER_PASSWORD`, `AGENT_TOKEN`, `SESSION_SECRET`), connect Claude.
+  step by step (env vars `DATABASE_URL`, `OWNER_PASSWORD`, `AGENT_TOKEN`, `SESSION_SECRET`, and the optional
+  `SHARE_SECRET` and `SHARE_ORIGIN`), the firewall rule for share links, connect Claude.

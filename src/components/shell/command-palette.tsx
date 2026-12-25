@@ -1,6 +1,6 @@
 "use client";
 
-import { CornerDownLeft, FileText, Loader2, Scale, Search, SquareCheck } from "lucide-react";
+import { CornerDownLeft, FileText, Frame, Loader2, Scale, Search, SquareCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { searchAction } from "@/app/actions/search";
@@ -8,7 +8,7 @@ import { useNativeDialog } from "@/components/ui/dialog";
 import { SpaceDot, StatusChip, TypeChip } from "@/components/ui/chip";
 import { Kbd } from "@/components/ui/misc";
 import { cn } from "@/lib/cn";
-import { decisionHref, documentHref, href, NAV_ITEMS, taskHref } from "@/lib/nav";
+import { canvasHref, decisionHref, documentHref, href, NAV_ITEMS, taskHref } from "@/lib/nav";
 import type { DecisionStatus, SearchResult, SpaceColor } from "@/lib/types";
 import { DecisionStatusChip } from "@/components/content/shared";
 
@@ -23,7 +23,8 @@ type Row =
   | { kind: "nav"; id: string; label: string; href: string }
   | { kind: "result"; id: string; result: SearchResult; href: string };
 
-const KIND_ICON = { task: SquareCheck, document: FileText, decision: Scale } as const;
+const KIND_ICON = { task: SquareCheck, document: FileText, decision: Scale, canvas: Frame } as const;
+const KIND_HREF = { task: taskHref, document: documentHref, decision: decisionHref, canvas: canvasHref } as const;
 
 export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: { id: string; name: string; color: SpaceColor }[] }) {
   const router = useRouter();
@@ -96,8 +97,7 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
     kind: "result",
     id: `${r.kind}-${r.ref}`,
     result: r,
-    href:
-      r.kind === "task" ? taskHref(r.ref, spaceId) : r.kind === "document" ? documentHref(r.ref, spaceId) : decisionHref(r.ref, spaceId),
+    href: KIND_HREF[r.kind](r.ref, spaceId),
   }));
   const rows = ql ? [...resultRows, ...navRows.slice(0, 4)] : navRows;
   const safeActive = Math.min(active, Math.max(rows.length - 1, 0));

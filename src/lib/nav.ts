@@ -67,6 +67,7 @@ export function withParams(
 export const taskHref = (ref: string, space?: string | null) => href(`/tasks/${ref}`, {}, space);
 export const documentHref = (ref: string, space?: string | null) => href(`/documents/${ref}`, {}, space);
 export const decisionHref = (ref: string, space?: string | null) => href(`/decisions/${ref}`, {}, space);
+export const canvasHref = (ref: string, space?: string | null) => href(`/canvases/${ref}`, {}, space);
 
 export const NAV_ITEMS = [
   { key: "board", label: "Board", path: "/board", params: { type: "feature" } },
@@ -77,6 +78,7 @@ export const NAV_ITEMS = [
   { key: "milestones", label: "Milestones", path: "/milestones" },
   { key: "documents", label: "Documents", path: "/documents" },
   { key: "decisions", label: "Decisions", path: "/decisions" },
+  { key: "canvases", label: "Canvases", path: "/canvases" },
   { key: "statistics", label: "Statistics", path: "/statistics" },
   { key: "activity", label: "Activity", path: "/activity" },
   { key: "spaces", label: "Spaces", path: "/spaces" },
