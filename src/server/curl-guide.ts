@@ -111,10 +111,13 @@ Track before you start, without asking permission.
    the owner confirms it is live.
 10. **Canvas** (optional, like screenshots). A canvas is a sheet the owner looks at: before and after
     screenshots of UI changes, flowcharts, notes. Use it when a picture or a diagram explains the work better
-    than text. One canvas per project is normal.
-    - List every canvas of the Space, without \`q\`: \`curl -s "${api}/canvases" ${H}\`. If there is one, use it.
-      If there are several, pick by title and description. Create one only when the list is empty or the owner
-      asks for a separate one, and give it a description that says what belongs on it.
+    than text. One canvas per diagram or topic is normal, so a Space can hold several.
+    - List every canvas of the Space, without \`q\`: \`curl -s "${api}/canvases" ${H}\`. Reuse a canvas when
+      the work belongs to its topic: pick by title, description and folder. Otherwise create a new canvas for
+      the new diagram or topic, and give it a description that says what belongs on it.
+    - A Space may file its canvases under folders: each canvas carries \`folder\` ("" = none). Put a new canvas in
+      the folder the owner names, or in one that \`GET /canvases/folders\` lists and that fits, with
+      \`"folder":"Flows"\` on create. Do not move or rename what the owner filed unless asked.
     - Work inside ONE frame. Its key is the task ref (\`T-12\`) or a short topic slug (\`checkout-flow\`).
       Do not change frames you did not create unless the owner names them.
     - Give every element you create an id with a short prefix of your frame key (\`t12-why\`, \`co-cart\`).
@@ -194,8 +197,10 @@ Tasks
   (\`GET /settings\` has the live list: \`reason_statuses\`, \`closed_statuses\`). Blocked work: \`GET /tasks?status=Blocked\`
 
 Canvases
-- \`GET /canvases\` (\`q\`, \`task\`, \`include_archived\`) · \`POST /canvases\` \`{title, description?}\` · \`GET|PATCH /canvases/{ref}\` ·
-  \`POST /canvases/{ref}/archive|restore\` (delete is for the owner)
+- \`GET /canvases\` (\`q\`, \`task\`, \`folder\`, \`include_archived\`) · \`POST /canvases\` \`{title, description?, folder?}\` ·
+  \`GET|PATCH /canvases/{ref}\` (\`{title?, description?, folder?}\`) · \`POST /canvases/{ref}/archive|restore\` (delete is for the owner)
+- \`GET /canvases/folders\` (folders with their canvas counts) · \`PATCH /canvases/folders\` \`{from, to}\` renames one;
+  \`?folder=none\` lists the canvases in no folder
 - \`GET /canvases/{ref}/outline?frame=\` (text) · \`GET /canvases/{ref}/elements?frame=&ids=\` (JSON)
 - \`POST /canvases/{ref}/ops\` \`{ops, if_seq?, summary?}\`. Ops: \`{"op":"set","id","kind"?, ...fields}\`,
   \`{"op":"remove","id"}\`, \`{"op":"graph","frame","title"?,"task"?,"direction"?,"nodes","edges"}\`, \`{"op":"layout","frame"?}\`.

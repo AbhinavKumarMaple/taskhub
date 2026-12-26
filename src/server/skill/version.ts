@@ -4,4 +4,4 @@
  * later version sorts after an earlier one; `th version` compares them as text. Change it whenever
  * skill-md.ts or th-script.ts changes. Letters, digits, dots and dashes only.
  */
-export const SKILL_VERSION = "2026-12-26";
+export const SKILL_VERSION = "2026-12-26.3";

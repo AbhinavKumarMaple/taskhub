@@ -7,8 +7,8 @@ import { TaskSheetSlot } from "@/components/lists/task-sheet-slot";
 import { PAGE_SIZE } from "@/components/lists/constants";
 import { TasksTable } from "@/components/lists/tasks-table";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
-import { param, paramList, spacesFilter, withParams } from "@/lib/nav";
-import { requireOwner } from "@/server/auth";
+import { param, paramList, withParams } from "@/lib/nav";
+import { requireFocus } from "@/server/focus";
 import { isAppError } from "@/server/errors";
 import * as svc from "@/server/service";
 import { TASK_SORTS } from "@/server/validation";
@@ -29,8 +29,7 @@ function deployFilter(v: string | undefined): { deployable?: boolean; deployedTo
 
 export default async function AllTasksPage({ searchParams }: PageProps<"/tasks">) {
   const sp = await searchParams;
-  const access = await requireOwner();
-  const spaces = spacesFilter(sp);
+  const { access, spaces } = await requireFocus(sp);
 
   const sortParam = param(sp, "sort");
   const sort: Sort = sortParam && (TASK_SORTS as readonly string[]).includes(sortParam) ? (sortParam as Sort) : "updated";

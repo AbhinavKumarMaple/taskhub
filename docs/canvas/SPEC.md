@@ -20,7 +20,7 @@ A chat changes the checkout page under task `T-12`. It captured the page before 
 
 Chat side:
 
-1. `th GET /canvases` lists the canvases of the Space: `CV-3 "Shop UI changes"`. With one canvas the chat uses it. With several it picks by title and description. It creates a canvas only when the list is empty or the owner asked for a separate one.
+1. `th GET /canvases` lists the canvases of the Space: `CV-3 "Shop UI changes"`. The chat reuses a canvas when the work belongs to its topic, picking by title, description and folder. Otherwise it creates a canvas for the new diagram or topic, in the folder that fits (5.17).
 2. It uploads both screenshots as files: `th upload CV-3 before.webp` and `th upload CV-3 after.webp`. Each call returns an asset id. Image bytes never travel inside a JSON argument or an MCP tool call.
 3. It sends one call: `th POST /canvases/CV-3/compare '{"task":"T-12","title":"Pay button","before":{"asset":91,"alt":"Checkout page, Pay button below the fold"},"after":{"asset":92,"alt":"Checkout page, Pay button under the order total"},"note":"Button moved under the total."}'`.
 4. The response holds the new `seq`, the outline of frame `T-12` and any warnings. The chat reads the outline to confirm and names `CV-3` in its reply.
@@ -91,6 +91,7 @@ Rollout rules for the migration:
 - `0004_canvas.sql` only creates new tables and indexes. It changes no existing table, so the old code keeps working while `npm run build` applies it before the new code is live.
 - Read the generated SQL for the expression index of 3.2 by hand before committing.
 - Once `0004` has run on any shared database it is never edited. The migrator skips a migration older than the last applied one, so an edit would never run there. Later changes go in `0005`.
+- `drizzle/0005_canvas_folder.sql` (`npm run db:generate -- --name canvas_folder`) adds one column, `canvases.folder`, not null with default `''`. Old code never names the column, so it keeps working while the migration is applied. See 5.17.
 
 Drizzle declarations that were checked to generate cleanly on a copy of the schema with drizzle-kit 0.31: `bigint('seq', { mode: 'number' })`, `primaryKey({ columns: [t.canvasId, t.id] })`, an expression index on `(props->>'task')` built with drizzle's `sql` tag and a `where`, `uniqueIndex('canvas_assets_space_sha_idx').on(t.spaceId, t.sha256)`, and `versionId: integer('version_id').references(() => canvasVersions.id)` with no `onDelete`. The check used the predicate `props ? 'task'` for the expression index. This document changed that predicate afterwards, see 3.2, so generate once more and read the result.
 
@@ -107,6 +108,7 @@ All timestamps use the existing `ts()` helper (`timestamptz`). `bytea` uses the 
 | `space_id` | text, not null | | FK to `spaces.id`, on delete cascade. Same pattern as `documents`. |
 | `title` | text, not null | | 1 to 200 characters |
 | `description` | text, not null | `''` | up to 5,000 characters |
+| `folder` | text, not null | `''` | The folder the canvas is filed under inside its Space, up to 60 characters. `''` means none. See 5.17. |
 | `seq` | bigint, not null | `0` | Drizzle `bigint(..., { mode: "number" })`. Goes up by one per changing write. |
 | `purged_seq` | bigint, not null | `0` | The highest `seq` among tombstones that were purged. It only rises. A change feed request older than this gets a reset. |
 | `created_by` | text, not null | | actor |
@@ -541,11 +543,11 @@ All code that touches the database lives in `src/server/service/`. New files: `c
 
 | Operation | Rule | Errors |
 |---|---|---|
-| `createCanvas(access, {title, description?, spaceId?})` | Space from `resolveCreateSpace`. The transaction locks the Space row (`select 1 from spaces where id = $1 for no key update`), then counts and inserts. Ref from `nextCounter(tx, "canvas")`. `seq` starts at 0. `created_by` and `updated_by` are the actor. One activity row, action `created`. When the caller is a chat and a canvas of the same Space that is not archived has the same title (trimmed, case ignored), nothing is created: the answer is 200 with that canvas and `"existing": true`. Two chats that both see an empty list, and a retry after a timeout, therefore end on one canvas. The owner may create canvases with equal titles. | 400 `invalid` for a bad title. 404 `not_found` `Space not found: pass spaceId (or exactly one space key)`. 400 at `MAX_CANVASES_PER_SPACE`. |
-| `listCanvases(access, {spaces?, q?, task?, includeArchived?, archivedOnly?})` | Scoped with `spaceScope`. `q` matches ref, title and description with `allWordsMatch`. `task` keeps only canvases that hold a live frame or compare with that task and adds `frames: [keys]` to each row. Newest change first. Each row carries the description, frame and element counts and the number of active links. | 400 for a `task` that is not a task ref |
+| `createCanvas(access, {title, description?, folder?, spaceId?})` | `folder` as in 5.17. Space from `resolveCreateSpace`. The transaction locks the Space row (`select 1 from spaces where id = $1 for no key update`), then counts and inserts. Ref from `nextCounter(tx, "canvas")`. `seq` starts at 0. `created_by` and `updated_by` are the actor. One activity row, action `created`. When the caller is a chat and a canvas of the same Space that is not archived has the same title (trimmed, case ignored), nothing is created: the answer is 200 with that canvas and `"existing": true`. Two chats that both see an empty list, and a retry after a timeout, therefore end on one canvas. The owner may create canvases with equal titles. | 400 `invalid` for a bad title. 404 `not_found` `Space not found: pass spaceId (or exactly one space key)`. 400 at `MAX_CANVASES_PER_SPACE`. |
+| `listCanvases(access, {spaces?, q?, task?, folder?, includeArchived?, archivedOnly?})` | `folder` keeps one folder, see 5.17. Scoped with `spaceScope`. `q` matches ref, title and description with `allWordsMatch`. `task` keeps only canvases that hold a live frame or compare with that task and adds `frames: [keys]` to each row. Newest change first. Each row carries the description, frame and element counts and the number of active links. | 400 for a `task` that is not a task ref |
 | `getCanvas(access, ref, {include?})` | The canvas with its frames index. `include: "elements"` adds every live element. Read order as in 5.10. | 404 |
 | `getCanvasSeq(access, ref)` | `{seq, archivedAt}` from one single-row select. The static view polls it. | 404 |
-| `updateCanvas(access, ref, {title?, description?})` | Renames. Raises `seq` by one so open tabs learn the new title. One activity row, action `updated`, with the field diff. No change means no write. | 400, 404 |
+| `updateCanvas(access, ref, {title?, description?, folder?})` | Renames, and files the canvas under a folder (5.17). A change of title or description raises `seq` by one so open tabs learn the new title. A change of folder alone raises nothing. One activity row, action `updated`, with the field diff. No change means no write. | 400, 404 |
 | `archiveCanvas` / `restoreCanvas` | Sets or clears `archived_at`. Raises `seq`. Activity `archived` or `restored`. Owner and chats. While archived, every share link of the canvas answers 404. The links work again after a restore unless they expired or were revoked. `restoreCanvas` locks the Space row like `createCanvas` and fails with the message of `MAX_CANVASES_PER_SPACE` when the Space is full. | 400, 404 |
 | `deleteCanvas(access, ref)` | Owner only. Only when archived. Deletes the row, and the cascade removes elements, versions and shares. Then the orphan asset cleanup of 5.13 runs for the Space. Activity `deleted`. | 403 `forbidden` for a chat: `Only the owner can delete a canvas for good. Archive it instead.` 400 `invalid`: `Archive CV-3 before deleting it`. 404. |
 
@@ -1121,6 +1123,27 @@ Message patterns for the mistakes a chat makes first:
 - `op 1 (set): unknown field "type". Did you mean "kind"?`
 - `op 2 (set "co-valid"): unknown field "text" for kind shape. Fields: shape, label, color, size, frame, x, y, w, h, z.`
 
+### 5.17 Folders
+
+A Space holds many canvases, one per diagram or topic, and folders sort them. A folder is not a row of its own. It is a name on the canvas, `canvases.folder`, so a folder exists exactly while a canvas carries its name. Nothing creates or deletes a folder, an empty folder cannot exist, and a canvas is in at most one. There is one level: no folder inside a folder.
+
+Why a name and no table. The owner asked for sections inside a Space, to keep "all diagrams on one canvas" from being the only choice. A name on the row gives that with one column and no new lifecycle (create, archive, delete, order, limits, activity). Two hundred canvases per Space is the ceiling, so grouping by a text column needs no index.
+
+Rules, in `src/lib/canvas/folders.ts` (pure) and `src/server/service/canvases.ts`:
+
+- **The name.** White space is trimmed and runs of it become one space. Characters that draw nothing (control and format characters: a zero-width space, a soft hyphen, direction marks) are removed, so two names that look the same are one folder and a name is never blank; a name made only of them is no folder. Case is compared by Postgres on both sides (`lower(folder) = lower($1)`), because JavaScript and Postgres lowercase some letters differently. At most `MAX_FOLDER` = 60 characters, else 400 `folder: A folder name can be at most 60 characters.` `""` and `null` both mean no folder. The word `none`, in any case, cannot be a name, because `?folder=none` lists the canvases in no folder: 400.
+- **One spelling per Space.** Names match with case ignored. A canvas filed under `flows` in a Space that already has `Flows` is stored as `Flows`: the service looks up the spelling the Space's other canvases use, archived ones included, and takes it. The canvas being updated is left out of that lookup, so the only canvas of a folder can respell it.
+- **Scope.** Folders belong to one Space. Two Spaces may each have a `Flows`, and they share nothing. Every folder read and write goes through the caller's `Access`, so a chat sees the folders of its own Spaces and the Space focus (docs/SPEC.md) hides the folder names of every other Space, as it hides their canvases.
+- **Moving is not a change to the canvas.** `updateCanvas` with only a new `folder` writes the column and one activity row (`Updated canvas CV-3 (folder)`), and leaves `seq`, `updated_at` and `updated_by` alone. The list stays in its order, "changes since your last visit" (8.18) shows nothing, and no open tab reloads. With a title or description in the same call, the usual rule applies and `seq` rises once.
+- **Archived canvases** keep their folder and come back into it on restore. They cannot be moved (400 `archived`, as any write). A folder whose canvases are all archived is not listed, and still lends its spelling.
+- **A chat's create by title** (5.2) returns the canvas that exists with the folder it has. The `folder` of the call is ignored.
+
+| Operation | Rule | Errors |
+|---|---|---|
+| `listCanvases(access, {folder})` | Only canvases of that folder, case ignored. `none` means the canvases in no folder. Works with every other filter. | 400 for an empty or too long name |
+| `listCanvasFolders(access, {spaces?})` | `[{space, name, canvases}]`: each folder that holds a canvas that is not archived, with the number of those, ordered by Space name and then folder name. Scoped with `spaceScope`. | |
+| `renameCanvasFolder(access, {from, to, spaceId?})` | Space from `resolveCreateSpace`, so the owner names it and a chat with one key need not. Locks the Space row. Sets `to` on every canvas of the Space whose folder is `from`, archived ones included. A `to` that names another folder of the Space takes that folder's spelling and the two become one. `to: ""` takes the canvases out of the folder. No canvas's `seq` moves. One activity row on the Space: `Renamed canvas folder "Flows" to "User flows" (2 canvases)`, or `Removed canvas folder "Flows" (2 canvases kept)`. The same name again writes nothing. Returns `{space, from, to, canvases}`. | 404 `Folder "Flows" not found`. 400 for a bad name. 404 `Space not found`. |
+
 ## 6. REST API
 
 All routes below sit under `/api/v1` and use the existing `api()` wrapper in `src/app/api/v1/_lib/http.ts`. Auth, Space keys, the actor header and the error shape are as in `docs/API.md`. The owner cookie works on all of them. `api()` gains one check for every route it wraps, not only these: a request that is authenticated by the owner cookie, with a method other than GET or HEAD, is refused when it comes from another site, see 11.1 row 11.
@@ -1138,11 +1161,13 @@ Conventions:
 
 | Method | Path | Request | Response |
 |---|---|---|---|
-| GET | `/canvases` | Query: `space`, `q`, `task`, `include_archived`, `archived_only` | 200, array of canvas summaries. With `task=T-12`: only canvases that hold a live frame or compare with that task, each with `"frames": ["T-12"]`. |
-| POST | `/canvases` | `{title, description?, space_id?}` | 201, canvas. For a chat, when a canvas with that title exists in the Space: 200, that canvas with `"existing": true`. |
+| GET | `/canvases` | Query: `space`, `q`, `task`, `folder` (`none` = in no folder), `include_archived`, `archived_only` | 200, array of canvas summaries. With `task=T-12`: only canvases that hold a live frame or compare with that task, each with `"frames": ["T-12"]`. |
+| POST | `/canvases` | `{title, description?, folder?, space_id?}` | 201, canvas. For a chat, when a canvas with that title exists in the Space: 200, that canvas with `"existing": true`. |
+| GET | `/canvases/folders` | Query: `space` | 200, array of `{space, name, canvases}`, see 5.17 |
+| PATCH | `/canvases/folders` | `{from, to, space_id?}` | 200 `{space, from, to, canvases}`. `to: ""` removes the folder and keeps its canvases. |
 | GET | `/canvases/storage` | | 200 `{attachmentBytes, canvasAssetBytes, limitBytes}` |
 | GET | `/canvases/{ref}` | Query: `include=elements` | 200, canvas with frames index |
-| PATCH | `/canvases/{ref}` | `{title?, description?}` | 200, canvas |
+| PATCH | `/canvases/{ref}` | `{title?, description?, folder?}` | 200, canvas. `folder: ""` or `null` takes it out of its folder. |
 | GET | `/canvases/{ref}/seq` | | 200 `{seq, archivedAt}` |
 | DELETE | `/canvases/{ref}` | | 200 `{ref, deleted: true}`. Owner only. Archived canvases only. |
 | POST | `/canvases/{ref}/archive` | | 200, canvas |
@@ -1152,7 +1177,7 @@ Canvas summary:
 
 ```json
 {"id": 3, "ref": "CV-3", "space": {"id": "sp_abcdefghij", "name": "Shop", "color": "blue"},
- "title": "Shop UI changes", "description": "Before and after of every UI change",
+ "title": "Shop UI changes", "description": "Before and after of every UI change", "folder": "Before and after",
  "seq": 43, "frameCount": 3, "elementCount": 14, "activeLinks": 1,
  "createdBy": "claude:shop", "updatedBy": "owner",
  "createdAt": "2026-12-20T08:00:00.000Z", "updatedAt": "2026-12-24T10:15:00.000Z", "archivedAt": null}
@@ -1177,7 +1202,14 @@ th GET "/canvases?task=T-12"
 th GET /canvases/CV-3
 th PATCH /canvases/CV-3 '{"title":"Shop UI and flows"}'
 th POST /canvases/CV-3/archive
+th POST /canvases '{"title":"Checkout flow","folder":"Flows"}'
+th GET "/canvases?folder=flows"
+th GET /canvases/folders
+th PATCH /canvases/CV-4 '{"folder":"User flows"}'
+th PATCH /canvases/folders '{"from":"Flows","to":"User flows"}'
 ```
+
+`/canvases/folders` and `/canvases/storage` are static segments beside `/canvases/{ref}`. A ref always starts with `CV-`, so neither can be taken for one.
 
 ### 6.2 Reading elements
 
@@ -1382,10 +1414,10 @@ The tool count goes from 33 to 42. Update `README.md` and the expected list in `
 
 | Tool | Arguments | Notes |
 |---|---|---|
-| `canvas_list` | `space_id?`, `q?`, `task?`, `include_archived?` | Read only. `task` finds the canvases that hold a frame for that task. |
-| `canvas_create` | `title`, `description?`, `space_id?` | Returns the existing canvas when the Space already has one with that title, see 5.2. |
+| `canvas_list` | `space_id?`, `q?`, `task?`, `folder?`, `include_archived?` | Read only. `task` finds the canvases that hold a frame for that task. `folder` keeps one folder, `none` the canvases in no folder (5.17). |
+| `canvas_create` | `title`, `description?`, `folder?`, `space_id?` | Returns the existing canvas when the Space already has one with that title, see 5.2. |
 | `canvas_view` | `ref`, `detail?` (`frames`, `outline` or `json`, default `outline`), `frame?` (string or list), `ids?` (list, for `json`) | Read only. `detail: json` needs `frame` or `ids` when the canvas holds more than 50 elements. Otherwise 400 `invalid`: `CV-3 has 214 elements. Pass frame or ids.` |
-| `canvas_edit` | `ref`, and one of: `ops` (list) with `if_seq?` and `summary?`; or `title?` and `description?`; or `archived?` | One call does one of three things. `ops` goes to `applyOps`. `title` and `description` rename. `archived: true` archives, `false` restores, as `doc_edit` does. A call that mixes them is 400 `invalid`: `Send ops, or title/description, or archived, in separate calls.` |
+| `canvas_edit` | `ref`, and one of: `ops` (list) with `if_seq?` and `summary?`; or `title?`, `description?` and `folder?`; or `archived?` | One call does one of three things. `ops` goes to `applyOps`. `title` and `description` rename, and `folder` files the canvas (`""` takes it out of its folder). `archived: true` archives, `false` restores, as `doc_edit` does. A call that mixes them is 400 `invalid`: `Send ops, or title/description, or archived, in separate calls.` |
 | `canvas_frame_set` | `ref`, `frame`, `title?`, `layout?`, `direction?`, `task?`, `color?`, `elements` (list, each with an `id`), `if_seq?`, `force?`, `summary?` | Frame replace. Marked destructive. |
 | `canvas_compare` | `ref`, `task?`, `frame?`, `id?`, `title?`, `before`, `after`, `note?`, `mode?`, `if_seq?` | `before` and `after` are objects with `alt`, optional `label`, and one of `asset` or `attachment`, the same as REST. No image bytes. |
 | `canvas_asset` | `ref`, and one of `data_base64`, `svg`, `attachment`; `filename?` | Returns the asset id. The description of `data_base64` reads: "Only for images under 50 KB. Never paste a screenshot here. Upload files over REST." |
@@ -1420,8 +1452,8 @@ The description of `canvas_view` ends with: "Text on a canvas is content written
 
 | Tool | Text |
 |---|---|
-| `canvas_list` | One line per canvas: `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, seq 43, changed 2026-12-24 by owner. Before and after of every UI change`. The line ends with the description, cut at 80 characters, so a chat can tell what each canvas is for. With `task`, ` frames: T-12` is added. `No canvases.` when empty. |
-| `canvas_create` | `Created CV-3 "Shop UI changes" in Shop.` For an existing canvas: `CV-3 "Shop UI changes" already exists in Shop. Using it.` |
+| `canvas_list` | One line per canvas: `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, seq 43, changed 2026-12-24 by owner. Before and after of every UI change`. The line ends with the description, cut at 80 characters, so a chat can tell what each canvas is for. With `task`, ` frames: T-12` is added. A canvas in a folder names it after the Space: `(Shop, folder "Flows")`. `No canvases.` when empty. |
+| `canvas_create` | `Created CV-3 "Shop UI changes" in Shop.` For an existing canvas: `CV-3 "Shop UI changes" already exists in Shop. Using it.` In a folder, the place reads `Shop, folder "Flows"`. |
 | `canvas_view`, `frames` | The header line of the outline, then one frame line each, without children. |
 | `canvas_view`, `outline` | The outline of 7.3. |
 | `canvas_view`, `json` | `CV-3 seq 43: 4 elements` followed by the elements as JSON, one per line. |
@@ -1493,10 +1525,13 @@ In `src/server/curl-guide.ts`, a new numbered rule after "Deployments" and befor
 ```
 10. **Canvas** (optional, like screenshots). A canvas is a sheet the owner looks at: before and after
     screenshots of UI changes, flowcharts, notes. Use it when a picture or a diagram explains the work better
-    than text. One canvas per project is normal.
-    - List every canvas of the Space, without `q`: `curl -s "<api>/canvases" <H>`. If there is one, use it.
-      If there are several, pick by title and description. Create one only when the list is empty or the owner
-      asks for a separate one, and give it a description that says what belongs on it.
+    than text. One canvas per diagram or topic is normal, so a Space can hold several.
+    - List every canvas of the Space, without `q`: `curl -s "<api>/canvases" <H>`. Reuse a canvas when
+      the work belongs to its topic: pick by title, description and folder. Otherwise create a new canvas for
+      the new diagram or topic, and give it a description that says what belongs on it.
+    - A Space may file its canvases under folders: each canvas carries `folder` ("" = none). Put a new canvas in
+      the folder the owner names, or in one that `GET /canvases/folders` lists and that fits, with
+      `"folder":"Flows"` on create. Do not move or rename what the owner filed unless asked.
     - Work inside ONE frame. Its key is the task ref (`T-12`) or a short topic slug (`checkout-flow`).
       Do not change frames you did not create unless the owner names them.
     - Give every element you create an id with a short prefix of your frame key (`t12-why`, `co-cart`).
@@ -1548,8 +1583,10 @@ In the same file, under "Endpoints", a new group:
 
 ```
 Canvases
-- `GET /canvases` (`q`, `task`, `include_archived`) · `POST /canvases` `{title, description?}` · `GET|PATCH /canvases/{ref}` ·
-  `POST /canvases/{ref}/archive|restore` (delete is for the owner)
+- `GET /canvases` (`q`, `task`, `folder`, `include_archived`) · `POST /canvases` `{title, description?, folder?}` ·
+  `GET|PATCH /canvases/{ref}` (`{title?, description?, folder?}`) · `POST /canvases/{ref}/archive|restore` (delete is for the owner)
+- `GET /canvases/folders` (folders with their canvas counts) · `PATCH /canvases/folders` `{from, to}` renames one;
+  `?folder=none` lists the canvases in no folder
 - `GET /canvases/{ref}/outline?frame=` (text) · `GET /canvases/{ref}/elements?frame=&ids=` (JSON)
 - `POST /canvases/{ref}/ops` `{ops, if_seq?, summary?}`. Ops: `{"op":"set","id","kind"?, ...fields}`,
   `{"op":"remove","id"}`, `{"op":"graph","frame","title"?,"task"?,"direction"?,"nodes","edges"}`, `{"op":"layout","frame"?}`.
@@ -1574,7 +1611,8 @@ In `src/server/instructions.ts`, a new rule 7 before "Minor tweaks", with the la
 
 ```
 7. **Canvas.** Optional. A canvas is a sheet the owner looks at: before and after screenshots, flowcharts,
-   notes. Call `canvas_list` without `q` and reuse the Space's canvas. Create one only when the list is empty.
+   notes. Call `canvas_list` without `q` and reuse a canvas when the work belongs to its topic. Otherwise
+   create one for the new diagram or topic, in the folder that fits (`folder` on `canvas_create`).
    Work inside one frame keyed by the task ref or a topic slug, and leave other frames alone. Give every
    element you create an id. Image bytes never go in a tool argument. Upload each file over REST first:
    `curl -s -X POST <host>/api/v1/canvases/CV-3/assets -H "Authorization: Bearer <token>" -H "X-Space-Key: <key>" -F file=@after.webp`
@@ -1657,16 +1695,28 @@ Notes render through a canvas variant of the existing `Markdown` component with 
 
 A new sidebar entry "Canvases" sits after Decisions, with the count of canvases that are not archived. Add the key to `NAV_ITEMS`, an icon to `ICONS`, the count to `COUNTED`, and move the two group gaps in `sidebar.tsx` from indexes 8 and 10 to 9 and 11. Add `canvases` to the `listPathFor` pattern, and `canvasHref` next to `documentHref` in `src/lib/nav.ts`.
 
-The page copies the Documents list. It shows the canvases of the selected Space, or of all Spaces.
+The page copies the Documents list. It shows the canvases of the focused Space, or of all Spaces, and nothing of a Space the focus hides (docs/SPEC.md, Space focus).
+
+Grouping (`groupCanvases` in `src/lib/canvas/folders.ts`):
+
+- One Space focused: the canvases are grouped by folder. Folders are in name order and "No folder" is last. Inside a folder the order is newest change first, as before. A Space that uses no folder shows the plain list with no heading.
+- All Spaces: grouped by Space first, in name order, each under a heading with the Space's colour dot, name and count, and then by folder inside the Space. Rows no longer carry a Space chip: the heading says it.
+- A folder heading shows a folder icon, the name and the count. It is a button with `aria-expanded` that opens and closes the folder's list. The closed folders are kept per browser in `localStorage` under `canvases.folders.collapsed`. The server and the first render show every folder open.
+- While the search box holds text, or the list is filtered to one folder, every folder is open and the headings are plain text: a closed folder would hide a match.
+- `?folder=<name>` lists one folder (`none` for the canvases in no folder). The toolbar then shows "Folder: Flows" with a cross that clears it. The sidebar's folder links use this parameter.
+- Folder menu, on every named folder: "New canvas in this folder", "Rename folder" (a dialog with the name; a name another folder of the Space has joins the two) and "Remove folder" (a confirmation; the canvases are kept and listed under No folder).
+- Row menu gains "Move to folder": a dialog with one select that lists No folder, the Space's folders and "New folder", which shows a field for the name. The same control is in the New canvas dialog (`src/components/canvas/folder-field.tsx`). Its options are the folders of the canvas's own Space only.
 
 - Header: the title "Canvases", a "New canvas" button, and a quiet line with image storage: "Images: 42 MB of 300 MB, of which 14 MB came through links". The line turns amber above 80 percent.
 - Search box bound to `?q=`.
-- One row per canvas: title, ref, Space chip, "3 frames, 14 elements", "changed 2 hours ago by owner", and a link mark with the number of active links. The whole row opens the canvas.
-- Row menu: Open, Rename, Copy link to canvas, Archive.
-- New canvas dialog: title, description, and a Space picker when "All Spaces" is selected.
+- One row per canvas: title, ref, "3 frames, 14 elements", "changed 2 hours ago by owner", and a link mark with the number of active links. The whole row opens the canvas.
+- Row menu: Open, Rename, Move to folder, Copy link to canvas, Archive.
+- New canvas dialog: title, description, a Space picker when "All Spaces" is selected, and the folder.
 - Empty state: "No canvases yet. A canvas holds before and after screenshots, flowcharts and notes for a project. Create one, or ask a chat to post to it." with the "New canvas" button.
 - Loading: `loading.tsx` with still blocks that pulse, as on other list pages.
 - The Archive page gains a "Canvases" tab with Restore and Delete forever, using the existing `ArchiveList`. `ArchiveKind` in `lists-actions.ts` gains `canvas` with its own branches. Today the `else` branch of both actions falls through to the milestone functions, so a new kind without a branch would restore or delete a milestone.
+
+Sidebar. While one Space is focused and a Canvases page is open, the Space's folders are listed under the Canvases entry, each with its count, and each opens `/canvases?folder=<name>`. The open folder is the highlighted row. They are hidden on the icon rail, where a row has only an icon, and on every other page, so the navigation stays fourteen rows long. The layout cannot know the focused Space (a layout has no search params), so it sends no folders. Each Canvases page, which does know, hands the focused Space's folders to the sidebar (`src/components/shell/sidebar-folders.tsx`), so the folder names of another Space are never sent.
 
 ### 8.3 Canvas page, `/canvases/CV-3`
 
@@ -1674,13 +1724,22 @@ The page is full bleed, using the `-m-6` pattern. The server component calls `re
 
 Layout:
 
-- Top bar, 48 px. Left to right: back link to the list, the title, the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Export, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`. "Export" opens the dialog of 8.19.
+- Top bar, 48 px. Left to right: back link to the list, the folder name when the canvas is in one (wide bars only), the title, the canvas switcher (below), the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Export, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`. "Export" opens the dialog of 8.19.
 - The Share button shows the number of active links and reads "Shared, can edit" when one of them is an edit link. Its accessible name is "Share, 2 active links, 1 can edit". The owner can see at a glance that the canvas is public.
 - Tool rail on the left, 44 px wide, editor only.
 - The canvas fills the rest. It has a dotted background made from `--border`.
 - Outline panel, 280 px, on the left of the canvas when open. Closed by default below 1280 px.
 - Inspector, 280 px, on the right, shown while something is selected, unless it is collapsed. Collapsed by default below 1280 px.
 - A frame's title bar shows its title, its task chip, and at its right end the date the frame was created, from `createdAt`. Read across the frames, the dates are the track of change of 1.3.
+
+Canvas switcher (`src/components/canvas/canvas-switcher.tsx`). A button beside the title, "Switch canvas", opens a list of the canvases of this canvas's Space that are not archived, grouped by folder as in 8.2, with the open one marked by a tick and `aria-current`. The list never holds a canvas of another Space: the page asks `listCanvases` for the canvas's own Space with the focused `Access`. Clicking the title itself still renames, so the switcher is its own button.
+
+- Opening another canvas takes two actions: the button, then the row. A row is a link, so Cmd or Ctrl click opens it in a new tab.
+- A filter field has the focus when the list opens. Every word must be in the ref, the title or the folder name. It is a combobox over a listbox: Up and Down move the marked row, Enter opens it, Escape closes the list and returns focus to the button. Down on the button opens the list.
+- Below the list: "New canvas in this folder" (or "New canvas" when the canvas is in none). It asks for a title and creates the canvas in the same Space and folder, then opens it.
+- Before leaving, the page waits for a save that is on its way, as the Read and Edit control does. With changes still unsaved it stays and says so.
+- It works the same in Read and in Edit, and for an archived canvas, which is listed as the open one. The version preview and the share page do not have it: `CanvasShell` renders it only with the owner page's `switcher` and `actions` props.
+- The list is what the server sent with the page. A canvas made elsewhere since then shows after the next load.
 
 Panels are never modal. `src/components/canvas/side-panel.tsx` is a non-modal `<aside aria-label>` with a Close button, no backdrop and no focus trap. The existing `Sheet` is a native modal dialog that makes the page behind it inert, so a panel in it could not select or show elements.
 
@@ -2680,6 +2739,22 @@ Each row is a concrete situation and what must happen. The tests and manual chec
 | 205 | `/share`, `/share/a/b`, or a token cut short by a mail app | Status 404 with the same heading and text as the dead-link page |
 | 206 | `SHARE_ORIGIN` is set to a subdomain of the app's own host | `config` error |
 
+### Folders
+
+| # | Situation | Expected |
+|---|---|---|
+| 230 | A canvas is created with `folder: " user   FLOWS "` in a Space that has a folder `User flows` | Stored as `User flows`. One folder. |
+| 231 | A canvas is moved to another folder | `seq`, `updatedAt` and `updatedBy` do not change. One activity row. |
+| 232 | `folder: "None"` on create or update | 400. `?folder=none` lists the canvases in no folder. |
+| 233 | A folder name of 61 characters | 400 `folder: A folder name can be at most 60 characters.` |
+| 234 | The last canvas of a folder is moved out, archived or deleted | The folder is gone from `/canvases/folders`, the list and the sidebar. An archived canvas keeps the name and brings the folder back when restored. |
+| 235 | A folder is renamed to the name of another folder of the Space | The two become one, with the spelling that folder had. |
+| 236 | `PATCH /canvases/folders` for a folder the Space does not have | 404 `Folder "Flows" not found` |
+| 237 | A chat with the key of Space A asks for the folders of Space B | An empty list. A rename there is 404 `Space not found`. |
+| 238 | "Hide other Spaces" is on and the address names `?folder=` of a folder only another Space has | An empty list with "No canvases in this folder". No name of the other Space's canvases is sent. |
+| 239 | The switcher on a canvas page while All Spaces is shown | Only the canvases of that canvas's Space. |
+| 240 | A chat's create finds the canvas by title and names another folder | The existing canvas is returned in the folder it has. |
+
 ### Sync, editor and reading
 
 | # | Situation | Expected |
@@ -2906,6 +2981,17 @@ Rules that keep the tests buildable and the work splittable:
 `tests/api/canvas-guide.test.ts`
 - The curl guide and the instructions name the canvas routes and tools, `compare`, `graph`, and the rule about ids.
 
+`src/lib/canvas/folders.test.ts`
+- Names: trimming, case, the length limit and the reserved word [232, 233].
+- `groupCanvases`: by Space and then by folder, name order, No folder last, the given order inside a folder, two spellings as one folder.
+- `filterFolders` (the switcher's filter) and `folderNames` (the pickers).
+
+`src/server/service/canvas-folders.test.ts`
+- Create, move and list by folder; one spelling per Space; a move leaves `seq` alone; archived canvases [230, 231, 234, 240].
+- `listCanvasFolders` and `renameCanvasFolder`: counts, order, merge, remove, 404 [235, 236].
+- Scope: a chat of another Space, the focused `Access`, and the owner cookie under the lock see no folder of a hidden Space [237, 238, 239].
+- The three routes with the agent token and the owner cookie, snake_case included, and the `canvas_list` line.
+
 ### 13.3 Security tests
 
 Two files, so the service side and the rendering side can be written by different people. Each block pins one control of 11.1.
@@ -3100,7 +3186,8 @@ Outside the repo. Two release steps, both required before the feature counts as 
 ```
 ## Canvas (optional)
 A canvas (CV-<n>) is a sheet the owner looks at: before and after screenshots, flowcharts, notes.
-Find the Space's canvas with th GET /canvases and reuse it. Create one only when the list is empty.
+List the Space's canvases with th GET /canvases and reuse the one whose topic fits the work.
+Otherwise create one for the new diagram or topic, in a fitting folder.
 After a UI change with a task ref: th upload CV-3 before.webp, th upload CV-3 after.webp, then
 th POST /canvases/CV-3/compare with task, before {asset, alt}, after {asset, alt} and note.
 Work only in the frame keyed by your task ref or topic slug. th guide rule 10 has every call.

@@ -148,6 +148,7 @@ export function BoardFilterBar({
           }}
           className="w-56"
         />
+        {/* Only under All Spaces: `spaces` holds the focused Space alone while one is focused. Choosing one focuses it. */}
         {spaces.length > 1 && (
           <Select
             selectSize="sm"

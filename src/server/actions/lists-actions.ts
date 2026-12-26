@@ -37,7 +37,5 @@ export async function deleteArchivedAction(kind: ArchiveKind, ref: string) {
 
 /** One more page of the activity timeline (older than `before`). */
 export async function loadActivityAction(input: { spaceId?: string; actor?: string; before: number }) {
-  return runQuery((a) =>
-    svc.listActivity(a, { spaceId: input.spaceId, actor: input.actor, before: input.before, limit: 50 }),
-  );
+  return runQuery((a) => svc.listActivity(a, { spaceId: input.spaceId, actor: input.actor, before: input.before, limit: 50 }));
 }

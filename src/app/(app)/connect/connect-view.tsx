@@ -40,16 +40,28 @@ function Section({ title, description, children }: { title: string; description?
 /** The paragraph of docs/canvas/SPEC.md appendix A, for the owner's own instructions for chats. */
 const CANVAS_PARAGRAPH = `## Canvas (optional)
 A canvas (CV-<n>) is a sheet the owner looks at: before and after screenshots, flowcharts, notes.
-Find the Space's canvas with th GET /canvases and reuse it. Create one only when the list is empty.
+List the Space's canvases with th GET /canvases and reuse the one whose topic fits the work.
+Otherwise create one for the new diagram or topic, in a fitting folder.
 After a UI change with a task ref: th upload CV-3 before.webp, th upload CV-3 after.webp, then
 th POST /canvases/CV-3/compare with task, before {asset, alt}, after {asset, alt} and note.
 Work only in the frame keyed by your task ref or topic slug. th guide rule 10 has every call.
 Name the canvas ref in your reply.`;
 
 /** The interactive part of /connect: token reveal, Space picker, commands with the real values on copy. */
-export function ConnectView({ origin, token, spaces }: { origin: string; token: string; spaces: SpaceOption[] }) {
+export function ConnectView({
+  origin,
+  token,
+  spaces,
+  focused = "",
+}: {
+  origin: string;
+  token: string;
+  spaces: SpaceOption[];
+  /** The focused Space: filled in to start with. */
+  focused?: string;
+}) {
   const [reveal, setReveal] = useState(false);
-  const [spaceId, setSpaceId] = useState("");
+  const [spaceId, setSpaceId] = useState(focused);
   const space = spaces.find((s) => s.id === spaceId);
   const shownToken = reveal ? token : maskSecret(token);
   const shownKey = space ? (reveal ? space.key : maskSecret(space.key)) : "";

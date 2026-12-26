@@ -18,8 +18,9 @@ export async function db(): Promise<DbOrTx> {
   return getDb();
 }
 
+/** The owner, whether every Space is in reach or only the focused one. */
 export function isOwner(access: Access): boolean {
-  return access.spaces === "all";
+  return access.spaces === "all" || access.owner === true;
 }
 
 export function requireOwnerAccess(access: Access) {
@@ -28,6 +29,22 @@ export function requireOwnerAccess(access: Access) {
 
 export function canSeeSpace(access: Access, spaceId: string): boolean {
   return access.spaces === "all" || access.spaces.includes(spaceId);
+}
+
+/**
+ * A task that moved between Spaces records both Space ids in its history. For the owner focused on
+ * one Space (see Space focus) the id of any other Space is replaced, so it never leaves the server,
+ * whichever page, Server Action or route reads the history. Chats and All Spaces get the rows as recorded.
+ */
+export function hideOtherSpaceIds<T extends { changes: FieldChanges }>(access: Access, rows: T[]): T[] {
+  if (access.spaces === "all" || access.owner !== true) return rows;
+  const inReach = access.spaces;
+  const hide = (v: unknown) => (typeof v === "string" && v.startsWith("sp_") && !inReach.includes(v) ? "another Space" : v);
+  return rows.map((row) => {
+    const change = row.changes?.spaceId;
+    if (!change) return row;
+    return { ...row, changes: { ...row.changes, spaceId: { from: hide(change.from), to: hide(change.to) } } };
+  });
 }
 
 /** Throws NotFound (never Forbidden) when the Space is outside the caller's access. */

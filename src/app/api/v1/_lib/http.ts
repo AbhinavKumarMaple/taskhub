@@ -133,7 +133,7 @@ export function api<P = Record<string, never>>(
       assertAppHost(req);
       const url = new URL(req.url);
       const access = await getApiAccess(req, { spaceKeys: url.searchParams.get("space_key") ?? undefined });
-      if (access.spaces === "all" && req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
+      if ((access.spaces === "all" || access.owner === true) && req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
       const params = ctx ? await ctx.params : ({} as P);
       const out = await fn({ req, url, access, params, query: queryObject(url) });
       if (out instanceof Response) return out;

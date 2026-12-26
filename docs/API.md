@@ -213,16 +213,24 @@ charts. It belongs to one Space. Every write raises the canvas's `seq` by one. T
 
 | Method | Path | Request | Response |
 |---|---|---|---|
-| GET | `/canvases` | Query: `space`, `q`, `task`, `include_archived`, `archived_only` | Array of canvas summaries, newest change first. With `task=T-12`: only canvases that hold a live frame or comparison for that task, each with `frames: ["T-12"]` |
-| POST | `/canvases` | `{title, description?, space_id?}` | 201, the canvas. For a chat, when the Space has a canvas with that title: 200, that canvas with `existing: true` |
+| GET | `/canvases` | Query: `space`, `q`, `task`, `folder` (case ignored; `none` = in no folder), `include_archived`, `archived_only` | Array of canvas summaries, newest change first. Each carries `folder` (`""` = none). With `task=T-12`: only canvases that hold a live frame or comparison for that task, each with `frames: ["T-12"]` |
+| POST | `/canvases` | `{title, description?, folder?, space_id?}` | 201, the canvas. For a chat, when the Space has a canvas with that title: 200, that canvas with `existing: true` |
+| GET | `/canvases/folders` | Query: `space` | Array of `{space, name, canvases}`: the folders that hold a canvas that is not archived, by Space name, then folder name |
+| PATCH | `/canvases/folders` | `{from, to, space_id?}` | `{space, from, to, canvases}`. Renames the folder on every canvas of the Space in it, archived ones included. A `to` that names another folder joins the two; `to: ""` removes the folder and keeps the canvases. 404 when the Space has no such folder |
 | GET | `/canvases/storage` | | `{attachmentBytes, canvasAssetBytes, linkAssetBytes, limitBytes}` |
 | GET | `/canvases/{ref}` | Query: `include=elements` | The canvas with its frames index (`frames`, `looseCount`) |
-| PATCH | `/canvases/{ref}` | `{title?, description?}` | The canvas |
+| PATCH | `/canvases/{ref}` | `{title?, description?, folder?}` | The canvas. `folder: ""` or `null` takes it out of its folder |
 | GET | `/canvases/{ref}/seq` | | `{seq, archivedAt}`, one cheap read to poll |
 | POST | `/canvases/{ref}/archive`, `/canvases/{ref}/restore` | | The canvas. While archived, its share links answer 404 |
 | DELETE | `/canvases/{ref}` | | `{ref, deleted: true}`. Owner only (403 for a chat), archived canvases only |
 
 A Space holds at most 200 canvases that are not archived.
+
+**Folders.** A canvas can be filed under one folder of its Space: a name of up to 60 characters, trimmed, matched
+with case ignored (`flows` and `Flows` are one folder, spelled the way the Space first wrote it). A folder is
+only that name on its canvases, so it exists while a canvas carries it and there is nothing to create or delete.
+`none` cannot be a folder name. Characters that draw nothing (zero-width space, soft hyphen, control characters)
+are removed from a name. Moving a canvas between folders does not raise its `seq` or change `updatedAt`.
 
 **Reading elements**
 
@@ -474,10 +482,10 @@ How the endpoint behaves:
 | `decision_create` / `decision_list` / `decision_view` / `decision_edit` | Same `archived` flag on edit |
 | `activity` | `space_id?, entity_ref?, by?` (actor filter), `limit?, before?` |
 | `statistics` | `space_id?` |
-| `canvas_list` | `space_id?, q?, task?, include_archived?`. Read only. `task` finds the canvases that hold a frame for that task |
-| `canvas_create` | `title, description?, space_id?`. Returns the existing canvas when the Space already has one with that title |
+| `canvas_list` | `space_id?, q?, task?, folder?, include_archived?`. Read only. `task` finds the canvases that hold a frame for that task. `folder` keeps one folder (`none` = in no folder). Each line names the canvas's folder |
+| `canvas_create` | `title, description?, folder?, space_id?`. Returns the existing canvas when the Space already has one with that title |
 | `canvas_view` | `ref, detail?` (`frames`, `outline` or `json`, default `outline`), `frame?` (string or list), `ids?` (list, for `json`). Read only. `detail: json` needs `frame` or `ids` when the canvas holds more than 50 elements |
-| `canvas_edit` | `ref`, and one of: `ops` (list) with `if_seq?` and `summary?`; or `title?` and `description?`; or `archived?`. A call that mixes them is refused |
+| `canvas_edit` | `ref`, and one of: `ops` (list) with `if_seq?` and `summary?`; or `title?`, `description?` and `folder?` (`""` = no folder); or `archived?`. A call that mixes them is refused |
 | `canvas_frame_set` | `ref, frame, title?, layout?, direction?, task?, color?, elements` (list, each with an `id`), `if_seq?, force?, summary?`. Frame replace. Marked destructive |
 | `canvas_compare` | `ref, task?, frame?, id?, title?, before, after, note?, mode?, if_seq?`. `before` and `after` are `{alt, label?}` with `asset` or `attachment`. No image bytes |
 | `canvas_asset` | `ref`, and one of `data_base64` (only for images under 50 KB), `svg`, `attachment`; `filename?`. Returns the asset id |

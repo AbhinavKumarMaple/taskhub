@@ -8,14 +8,26 @@
  */
 
 import { runAction, runQuery } from "@/server/actions";
+import { isAppError, NotFound } from "@/server/errors";
+import { isInAnotherSpace } from "@/server/focus";
 import * as svc from "@/server/service";
 import type { CreateTaskInput, MoveTaskInput, UpdateTaskInput } from "@/server/validation";
 import type { TaskLite } from "@/lib/types";
 import { loadTaskDetail } from "./task-detail-data";
 
+const OTHER_SPACE_TASK = "This item is in another Space.";
+
 /** Loads everything the task detail needs (task, settings, Spaces, milestones). Read-only. */
 export async function getTaskDetailAction(ref: string) {
-  return runQuery((a) => loadTaskDetail(a, ref));
+  return runQuery(async (a, focus) => {
+    try {
+      return await loadTaskDetail(a, ref);
+    } catch (err) {
+      if (isAppError(err) && err.code === "not_found" && (await isInAnotherSpace(focus, "task", ref)))
+        throw new NotFound(OTHER_SPACE_TASK);
+      throw err;
+    }
+  });
 }
 
 /** Just the task (read-only). */
@@ -28,7 +40,7 @@ export async function getSettingsAction() {
   return runQuery((a) => svc.getSettings(a));
 }
 
-/** Everything the New task form needs: settings, non-archived Spaces, non-archived milestones (all Spaces). */
+/** Everything the New task form needs: settings, non-archived Spaces, non-archived milestones (of the Space focus). */
 export async function getTaskFormOptionsAction() {
   return runQuery(async (a) => {
     const [settings, spaceRefs, milestones] = await Promise.all([

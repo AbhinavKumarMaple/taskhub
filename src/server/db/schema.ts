@@ -304,6 +304,8 @@ export const canvases = pgTable(
       .references(() => spaces.id, { onDelete: "cascade" }),
     title: text("title").notNull(),
     description: text("description").notNull().default(""),
+    /** The folder the canvas is filed under inside its Space. "" means none. Names match with case ignored. */
+    folder: text("folder").notNull().default(""),
     /** Goes up by one per changing write. Every writer locks this row first, which orders them. */
     seq: bigint("seq", { mode: "number" }).notNull().default(0),
     /** The highest seq among purged tombstones. A change feed request older than this gets a reset. */

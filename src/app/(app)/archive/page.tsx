@@ -4,8 +4,8 @@ import { ArchiveList, type ArchiveRow } from "@/components/lists/archive-list";
 import { TaskSheetSlot } from "@/components/lists/task-sheet-slot";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
 import { TabLinks } from "@/components/ui/tabs";
-import { canvasHref, decisionHref, documentHref, href, param, selectedSpace, spacesFilter } from "@/lib/nav";
-import { requireOwner } from "@/server/auth";
+import { canvasHref, decisionHref, documentHref, href, param } from "@/lib/nav";
+import { requireFocus } from "@/server/focus";
 import * as svc from "@/server/service";
 
 export const metadata: Metadata = { title: "Archive" };
@@ -20,9 +20,7 @@ const TABS = [
 
 export default async function ArchivePage({ searchParams }: PageProps<"/archive">) {
   const sp = await searchParams;
-  const access = await requireOwner();
-  const spaces = spacesFilter(sp);
-  const spaceId = selectedSpace(sp);
+  const { access, spaces, id: spaceId } = await requireFocus(sp);
   const tab = TABS.find((t) => t.value === param(sp, "tab")) ?? TABS[0];
 
   const [settings, tasks, docs, decisions, milestones, canvases] = await Promise.all([

@@ -41,7 +41,8 @@ Taskhub is where work is tracked. You see only the Spaces whose key you pass as 
    the live link as \`url\`). Use \`task_rollback\` if it is reverted. If the owner deploys, say the item still
    needs a deploy and record it once they confirm.
 7. **Canvas.** Optional. A canvas is a sheet the owner looks at: before and after screenshots, flowcharts,
-   notes. Call \`canvas_list\` without \`q\` and reuse the Space's canvas. Create one only when the list is empty.
+   notes. Call \`canvas_list\` without \`q\` and reuse a canvas when the work belongs to its topic. Otherwise
+   create one for the new diagram or topic, in the folder that fits (\`folder\` on \`canvas_create\`).
    Work inside one frame keyed by the task ref or a topic slug, and leave other frames alone. Give every
    element you create an id. Image bytes never go in a tool argument. Upload each file over REST first:
    \`curl -s -X POST <host>/api/v1/canvases/CV-3/assets -H "Authorization: Bearer <token>" -H "X-Space-Key: <key>" -F file=@after.webp\`

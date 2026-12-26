@@ -1,6 +1,6 @@
 "use client";
 
-import { CornerDownLeft, FileText, Frame, Loader2, PanelLeft, Scale, Search, SquareCheck } from "lucide-react";
+import { CornerDownLeft, Eye, EyeOff, FileText, Frame, Loader2, PanelLeft, Scale, Search, SquareCheck, type LucideIcon } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { searchAction } from "@/app/actions/search";
@@ -23,13 +23,28 @@ export function openPalette(query?: string) {
 
 type Row =
   | { kind: "nav"; id: string; label: string; href: string }
-  | { kind: "action"; id: string; label: string; shortcut?: string; run: () => void }
+  | { kind: "action"; id: string; label: string; icon: LucideIcon; shortcut?: string; run: () => void }
   | { kind: "result"; id: string; result: SearchResult; href: string };
 
 const KIND_ICON = { task: SquareCheck, document: FileText, decision: Scale, canvas: Frame } as const;
 const KIND_HREF = { task: taskHref, document: documentHref, decision: decisionHref, canvas: canvasHref } as const;
 
-export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: { id: string; name: string; color: SpaceColor }[] }) {
+/**
+ * ⌘K palette. While a Space is focused it searches that Space only (the server enforces it too),
+ * and it offers the "Hide other Spaces" lock as an action.
+ */
+export function CommandPalette({
+  spaceId,
+  spaces,
+  locked = false,
+  onLock,
+}: {
+  /** The focused Space. */
+  spaceId?: string;
+  spaces: { id: string; name: string; color: SpaceColor }[];
+  locked?: boolean;
+  onLock?: (on: boolean) => void;
+}) {
   const router = useRouter();
   const [open, setOpen] = useState(false);
   const [q, setQ] = useState("");
@@ -37,12 +52,11 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [active, setActive] = useState(0);
-  const [allSpaces, setAllSpaces] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const reqId = useRef(0);
   const close = () => setOpen(false);
   const dialogRef = useNativeDialog(open, close);
-  const scope = allSpaces ? undefined : spaceId;
+  const scope = spaceId;
   const scopeName = spaces.find((s) => s.id === spaceId)?.name;
   const sidebarCollapsed = useSidebarCollapsed();
 
@@ -105,10 +119,16 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
   }));
   // Actions: the sidebar toggle, offered only where the sidebar is docked (the drawer has one form).
   const sidebarLabel = sidebarToggleLabel(sidebarCollapsed);
-  const actionRows: Row[] =
-    open && sidebarIsDocked() && (!ql || sidebarLabel.toLowerCase().includes(ql))
-      ? [{ kind: "action", id: "action-sidebar", label: sidebarLabel, shortcut: SIDEBAR_SHORTCUT_LABEL, run: toggleSidebar }]
-      : [];
+  // The lock needs a focused Space to turn on, and can always be turned off.
+  const lockLabel = locked ? "Show all Spaces" : "Hide other Spaces";
+  const actionRows: Row[] = [
+    ...(open && sidebarIsDocked() && (!ql || sidebarLabel.toLowerCase().includes(ql))
+      ? [{ kind: "action" as const, id: "action-sidebar", label: sidebarLabel, icon: PanelLeft, shortcut: SIDEBAR_SHORTCUT_LABEL, run: toggleSidebar }]
+      : []),
+    ...(onLock && (locked || spaceId) && (!ql || lockLabel.toLowerCase().includes(ql))
+      ? [{ kind: "action" as const, id: "action-lock", label: lockLabel, icon: locked ? Eye : EyeOff, run: () => onLock(!locked) }]
+      : []),
+  ];
   const rows = ql ? [...resultRows, ...actionRows, ...navRows.slice(0, 4)] : [...navRows, ...actionRows];
   const safeActive = Math.min(active, Math.max(rows.length - 1, 0));
 
@@ -165,15 +185,10 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
               aria-activedescendant={rows[safeActive] ? `palette-${rows[safeActive].id}` : undefined}
               className="h-12 min-w-0 flex-1 bg-transparent text-[14px] outline-none placeholder:text-fg-subtle"
             />
-            {spaceId && (
-              <button
-                type="button"
-                onClick={() => setAllSpaces((a) => !a)}
-                className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs text-fg-muted hover:bg-surface-2"
-                title="Toggle search scope"
-              >
-                {allSpaces ? "All Spaces" : scopeName}
-              </button>
+            {spaceId && scopeName && (
+              <span className="shrink-0 rounded-md border border-border px-2 py-0.5 text-xs text-fg-muted" title="Search covers the focused Space">
+                {scopeName}
+              </span>
             )}
           </div>
           <div id="palette-list" ref={listRef} role="listbox" aria-label="Results" className="max-h-[min(420px,60vh)] overflow-y-auto p-1.5">
@@ -207,7 +222,7 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
               if (row.kind === "action")
                 return (
                   <div key={row.id} {...common}>
-                    <PanelLeft className="size-3.5 text-fg-subtle" aria-hidden />
+                    <row.icon className="size-3.5 text-fg-subtle" aria-hidden />
                     <span className="flex-1 text-fg-muted">{row.label}</span>
                     {row.shortcut && <Kbd>{row.shortcut}</Kbd>}
                   </div>
@@ -232,7 +247,7 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
                       ) : (
                         <StatusChip status={r.status} size="xs" />
                       ))}
-                    {!spaceId || allSpaces ? (
+                    {!spaceId ? (
                       <span className="flex items-center gap-1 text-xs text-fg-subtle">
                         <SpaceDot color={r.space.color} className="size-1.5" />
                         {r.space.name}

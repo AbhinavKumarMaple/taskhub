@@ -4,8 +4,8 @@ import { TaskSheetSlot } from "@/components/lists/task-sheet-slot";
 import { statusTone } from "@/components/ui/chip";
 import { PageHeader, ProgressBar } from "@/components/ui/misc";
 import { pluralize } from "@/lib/format";
-import { param, spacesFilter, withParams, type SearchParamsRecord } from "@/lib/nav";
-import { requireOwner } from "@/server/auth";
+import { param, withParams, type SearchParamsRecord } from "@/lib/nav";
+import { requireFocus } from "@/server/focus";
 import * as svc from "@/server/service";
 
 export const metadata: Metadata = { title: "Statistics" };
@@ -29,9 +29,9 @@ function currentQuery(sp: SearchParamsRecord): string {
 
 export default async function StatisticsPage({ searchParams }: PageProps<"/statistics">) {
   const sp = await searchParams;
-  const access = await requireOwner();
+  const { access, spaces } = await requireFocus(sp);
   const [stats, settings] = await Promise.all([
-    svc.statistics(access, { spaces: spacesFilter(sp) }),
+    svc.statistics(access, { spaces }),
     svc.getSettings(access),
   ]);
   const query = currentQuery(sp);

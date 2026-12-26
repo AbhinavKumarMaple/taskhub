@@ -1,30 +1,43 @@
 import type { Metadata } from "next";
 import { CanvasesView } from "@/components/canvas/canvases-view";
-import { param, selectedSpace } from "@/lib/nav";
-import { requireOwner } from "@/server/auth";
-import { getImageStorage, listCanvases, listSpaceRefs } from "@/server/service";
+import { SidebarCanvasFolders } from "@/components/shell/sidebar-folders";
+import { folderKey, folderProblem, NO_FOLDER, normalizeFolder } from "@/lib/canvas/folders";
+import { param } from "@/lib/nav";
+import { requireFocus } from "@/server/focus";
+import { getImageStorage, listCanvases, listCanvasFolders } from "@/server/service";
+import { isStorable } from "@/server/validation-canvas";
 
 export const metadata: Metadata = { title: "Canvases" };
 
 export default async function CanvasesPage({ searchParams }: PageProps<"/canvases">) {
   const sp = await searchParams;
-  const access = await requireOwner();
-  const space = selectedSpace(sp);
+  const focus = await requireFocus(sp);
+  const { access, id: space } = focus;
   const archived = param(sp, "archived") === "1";
   const q = param(sp, "q");
-  const [canvases, spaces, storage] = await Promise.all([
-    listCanvases(access, { spaces: space ? [space] : undefined, q, archivedOnly: archived }),
-    listSpaceRefs(access),
-    getImageStorage(access),
+  // `?folder=` can be typed by hand. A blank one is no filter, and a name no folder can have (too
+  // long, a character that cannot be stored) lists nothing, as a folder nobody uses does.
+  const folder = normalizeFolder(param(sp, "folder")) || undefined;
+  const impossible = folder !== undefined && folderKey(folder) !== NO_FOLDER && (!isStorable(folder) || folderProblem(folder) !== null);
+  const [canvases, folders, storage] = await Promise.all([
+    impossible ? [] : listCanvases(access, { spaces: focus.spaces, q, folder, archivedOnly: archived }),
+    listCanvasFolders(access, { spaces: focus.spaces }),
+    // The figure is the total of every Space. With the other Spaces hidden it is left out.
+    focus.locked ? null : getImageStorage(access),
   ]);
   return (
-    <CanvasesView
-      canvases={canvases}
-      spaces={spaces.filter((s) => !s.archived)}
-      selectedSpace={space ?? null}
-      archived={archived}
-      filtered={!!q}
-      storage={storage}
-    />
+    <>
+      {space && <SidebarCanvasFolders spaceId={space} folders={folders.map((f) => ({ name: f.name, canvases: f.canvases }))} />}
+      <CanvasesView
+        canvases={canvases}
+        folders={folders}
+        folder={folder ?? null}
+        spaces={focus.visible}
+        selectedSpace={space ?? null}
+        archived={archived}
+        filtered={!!q}
+        storage={storage}
+      />
+    </>
   );
 }

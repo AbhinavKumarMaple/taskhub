@@ -108,7 +108,11 @@ that message. If nothing was tracked, say nothing about tracking.
 A canvas (\`CV-3\`) is a sheet the owner looks at: before/after screenshots of UI changes, flowcharts, charts
 and notes. It is optional. Use it when a picture or diagram explains the work better than text.
 
-- \`th GET /canvases\` first. Reuse the Space's canvas. Create one only when the list is empty or the owner asks.
+- \`th GET /canvases\` first. Reuse a canvas when the work belongs to its topic (title, description, folder).
+  Otherwise create a new canvas for the new diagram or topic. One canvas per diagram or topic is normal.
+- A Space may file canvases under folders (\`folder\` on each canvas, "" = none). A new canvas goes in the folder
+  the owner names: \`th POST /canvases '{"title":"…","folder":"Flows"}'\`. Move one with
+  \`th PATCH /canvases/CV-3 '{"folder":"Flows"}'\`. Leave the owner's filing alone unless asked.
 - Work inside one frame, keyed by the task ref (\`T-12\`) or a short slug (\`checkout-flow\`). Leave other frames
   alone unless the owner names them. Give every element an id with a short prefix of your frame key.
 - After a UI change, post the pair (same viewport width for both):

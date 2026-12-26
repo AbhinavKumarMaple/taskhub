@@ -1,7 +1,7 @@
 /**
  * Canvas lifecycle (docs/canvas/SPEC.md 5.1 and 5.2).
  */
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
 import { getDb, type DbOrTx, type Tx } from "../db";
 import { canvasElements, canvases, spaces, type CanvasRow } from "../db/schema";
 import { Forbidden, Invalid, isAppError, NotFound } from "../errors";
@@ -11,14 +11,17 @@ import {
   createCanvasInput,
   getCanvasInput,
   listCanvasesInput,
+  listFoldersInput,
   parse,
+  renameFolderInput,
   updateCanvasInput,
   type ListCanvasesInput,
 } from "../validation";
+import { folderKey, NO_FOLDER, normalizeFolder } from "@/lib/canvas/folders";
 import { MAX_CANVASES_PER_SPACE } from "@/lib/canvas/limits";
 import type { ErrorRule } from "@/lib/canvas/types";
 import { fieldList } from "@/lib/field-labels";
-import type { Access, CanvasElement, CanvasFull, CanvasSeq, CanvasSummary, FrameIndexEntry } from "@/lib/types";
+import type { Access, CanvasElement, CanvasFolder, CanvasFull, CanvasSeq, CanvasSummary, FolderRename, FrameIndexEntry } from "@/lib/types";
 import { cleanupOrphanAssets } from "./canvas-assets";
 import { canvasRead, canvasTx, pgCode } from "./canvas-db";
 import { toElement } from "./canvas-elements";
@@ -28,6 +31,7 @@ import {
   assertSpace,
   diff,
   isOwner,
+  loadSpace,
   logActivity,
   nextCounter,
   resolveCreateSpace,
@@ -97,6 +101,7 @@ function toSummary(r: SummaryRow): CanvasSummary {
     space: toSpaceRef(r.sp),
     title: r.c.title,
     description: r.c.description,
+    folder: r.c.folder,
     seq: r.c.seq,
     frameCount: Number(r.frameCount),
     elementCount: Number(r.elementCount),
@@ -168,6 +173,89 @@ async function full(q: DbOrTx, id: number, opts: { include?: "elements"; now?: D
   };
 }
 
+// ── Folders (5.17) ───────────────────────────────────────────────────────────
+
+/**
+ * Canvases filed under this folder, case ignored. "" matches the canvases in no folder. Both sides
+ * are lowercased by Postgres: JavaScript and Postgres do not agree on every letter (a final sigma,
+ * the dotted capital I), and a name lowercased by one would then never match the other.
+ */
+const inFolder = (name: string) => sql`lower(${canvases.folder}) = lower(${normalizeFolder(name)}::text)`;
+
+/**
+ * The spelling a folder name takes in a Space: the one its other canvases already use (archived ones
+ * included), else the name as given. `except` leaves one canvas out, so a canvas can respell a
+ * folder only it is in.
+ */
+async function folderSpelling(tx: DbOrTx, spaceId: string, name: string, except?: number): Promise<string> {
+  if (!name) return "";
+  const [same] = await tx
+    .select({ folder: canvases.folder })
+    .from(canvases)
+    .where(and(eq(canvases.spaceId, spaceId), inFolder(name), except === undefined ? undefined : ne(canvases.id, except)))
+    .orderBy(canvases.id)
+    .limit(1);
+  return same?.folder ?? name;
+}
+
+/** The folders of the caller's Spaces that hold a canvas that is not archived, by Space name, then by folder name. */
+export async function listCanvasFolders(access: Access, input: { spaces?: string | string[] } = {}): Promise<CanvasFolder[]> {
+  const p = parse(listFoldersInput, input);
+  return canvasRead("folders", async () => {
+    const q = await getDb();
+    const rows = await q
+      .select({ sp: spaceRefCols, key: sql<string>`lower(${canvases.folder})`, name: sql<string>`min(${canvases.folder})`, n: sql<number>`count(*)::int` })
+      .from(canvases)
+      .innerJoin(spaces, eq(spaces.id, canvases.spaceId))
+      .where(and(spaceScope(access, canvases.spaceId, p.spaces), isNull(canvases.archivedAt), ne(canvases.folder, "")))
+      .groupBy(spaces.id, spaces.name, spaces.color, sql`lower(${canvases.folder})`);
+    const byName = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: "base", numeric: true }) || (a < b ? -1 : a > b ? 1 : 0);
+    return rows
+      .map((r) => ({ space: toSpaceRef(r.sp), name: r.name, canvases: Number(r.n) }))
+      .sort((a, b) => byName(a.space.name, b.space.name) || byName(a.space.id, b.space.id) || byName(a.name, b.name));
+  });
+}
+
+/**
+ * Renames a folder of one Space on every canvas in it, archived ones included. A `to` that names
+ * another folder of the Space merges the two, and `to: ""` takes the canvases out of the folder.
+ * No canvas's `seq` or change time moves: nothing on a canvas changed.
+ */
+export async function renameCanvasFolder(access: Access, input: { from: string; to: string | null; spaceId?: string }): Promise<FolderRename> {
+  assertStorable(input);
+  const p = parse(renameFolderInput, input);
+  const spaceId = resolveCreateSpace(access, p.spaceId);
+  return canvasTx("folders", async (tx) => {
+    await lockSpace(tx, spaceId);
+    const space = await loadSpace(tx, access, spaceId);
+    const from = await folderSpelling(tx, spaceId, p.from);
+    const filed = await tx.select({ id: canvases.id }).from(canvases).where(and(eq(canvases.spaceId, spaceId), inFolder(p.from)));
+    if (!filed.length) throw new NotFound(`Folder "${p.from}" not found`);
+    // Same folder: a new spelling for all of it. Another folder of the Space: its spelling, and the two merge.
+    const [same] = p.to
+      ? await tx.select({ id: canvases.id }).from(canvases).where(and(eq(canvases.spaceId, spaceId), inFolder(p.from), inFolder(p.to))).limit(1)
+      : [];
+    const to = same ? p.to : await folderSpelling(tx, spaceId, p.to);
+    const done = { space: toSpaceRef(space), from, to, canvases: filed.length };
+    const [differs] = await tx
+      .select({ id: canvases.id })
+      .from(canvases)
+      .where(and(eq(canvases.spaceId, spaceId), inFolder(p.from), ne(canvases.folder, to)))
+      .limit(1);
+    if (!differs) return done;
+    await tx.update(canvases).set({ folder: to }).where(and(eq(canvases.spaceId, spaceId), inFolder(p.from)));
+    await logActivity(tx, access, {
+      spaceId,
+      entityType: "space",
+      entityRef: spaceId,
+      action: "updated",
+      summary: to ? `Renamed canvas folder "${from}" to "${to}" (${filed.length} ${filed.length === 1 ? "canvas" : "canvases"})` : `Removed canvas folder "${from}" (${filed.length} ${filed.length === 1 ? "canvas" : "canvases"} kept)`,
+      changes: { folder: { from, to: to || null } },
+    });
+    return done;
+  });
+}
+
 /** Newest change first. With `task`, only canvases that hold a live frame or compare with that task. */
 export async function listCanvases(access: Access, input: ListCanvasesInput = {}): Promise<CanvasSummary[]> {
   assertStorable(input);
@@ -186,6 +274,7 @@ export async function listCanvases(access: Access, input: ListCanvasesInput = {}
           spaceScope(access, canvases.spaceId, p.spaces),
           archivedFilter(canvases.archivedAt, p),
           allWordsMatch(p.q, [canvases.ref, canvases.title, canvases.description]),
+          p.folder === undefined ? undefined : inFolder(folderKey(p.folder) === NO_FOLDER ? "" : p.folder),
           holdsTask,
         ),
       )
@@ -249,7 +338,10 @@ async function assertRoom(tx: Tx, spaceId: string): Promise<void> {
 }
 
 /** A chat that names the title of a canvas the Space already has gets that canvas, with `existing: true`. */
-export async function createCanvas(access: Access, input: { title: string; description?: string; spaceId?: string }): Promise<CanvasFull> {
+export async function createCanvas(
+  access: Access,
+  input: { title: string; description?: string; folder?: string | null; spaceId?: string },
+): Promise<CanvasFull> {
   assertStorable(input);
   const p = parse(createCanvasInput, input);
   const spaceId = resolveCreateSpace(access, p.spaceId);
@@ -268,7 +360,15 @@ export async function createCanvas(access: Access, input: { title: string; descr
     const ref = `CV-${await nextCounter(tx, "canvas")}`;
     const [row] = await tx
       .insert(canvases)
-      .values({ ref, spaceId, title: p.title, description: p.description ?? "", createdBy: access.actor, updatedBy: access.actor })
+      .values({
+        ref,
+        spaceId,
+        title: p.title,
+        description: p.description ?? "",
+        folder: await folderSpelling(tx, spaceId, p.folder ?? ""),
+        createdBy: access.actor,
+        updatedBy: access.actor,
+      })
       .returning();
     await logActivity(tx, access, {
       spaceId,
@@ -276,7 +376,7 @@ export async function createCanvas(access: Access, input: { title: string; descr
       entityRef: ref,
       action: "created",
       summary: `Created canvas ${ref} "${row.title}"`,
-      changes: { title: { from: null, to: row.title } },
+      changes: { title: { from: null, to: row.title }, ...(row.folder ? { folder: { from: null, to: row.folder } } : {}) },
     });
     return { id: row.id, existing: false };
   });
@@ -284,17 +384,27 @@ export async function createCanvas(access: Access, input: { title: string; descr
   return made.existing ? { ...canvas, existing: true } : canvas;
 }
 
-export async function updateCanvas(access: Access, ref: string, input: { title?: string; description?: string }): Promise<CanvasFull> {
+/**
+ * Renames, and files the canvas under a folder. A change of folder alone is not a change to the
+ * canvas: `seq`, the change time and "changed by" stay, so moving canvases about does not reorder the list.
+ */
+export async function updateCanvas(
+  access: Access,
+  ref: string,
+  input: { title?: string; description?: string; folder?: string | null },
+): Promise<CanvasFull> {
   assertStorable(input);
   const p = parse(updateCanvasInput, input);
   const id = await canvasTx(ref, async (tx) => {
     const cur = await loadCanvas(tx, access, ref, { forUpdate: true });
     assertNotArchived(cur, cur.ref);
+    if (p.folder !== undefined) p.folder = await folderSpelling(tx, cur.spaceId, p.folder, cur.id);
     const changes = diff(cur, p);
     if (!Object.keys(changes).length) return cur.id;
+    const content = Object.keys(changes).some((k) => k !== "folder");
     await tx
       .update(canvases)
-      .set({ ...p, seq: cur.seq + 1, updatedBy: access.actor, updatedAt: new Date() })
+      .set(content ? { ...p, seq: cur.seq + 1, updatedBy: access.actor, updatedAt: new Date() } : { folder: p.folder })
       .where(eq(canvases.id, cur.id));
     // keep a long description out of the diff
     if (changes.description) changes.description = { from: `${cur.description.length} chars`, to: `${(p.description ?? "").length} chars` };

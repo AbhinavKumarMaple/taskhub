@@ -1,6 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
+import { href } from "@/lib/nav";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { initialViewport, MAX_ZOOM, MIN_ZOOM, type Box, type Point, type Size, type Viewport } from "@/lib/canvas/geometry";
 import { ID_PATTERN } from "@/lib/canvas/ids";
@@ -627,7 +628,8 @@ export function CanvasView({ view, children }: { view: CanvasViewHandle; childre
         const link = (e.target as HTMLElement).closest<HTMLAnchorElement>("a[data-cv-nav]");
         if (!link || e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
         e.preventDefault();
-        router.push(link.getAttribute("href") ?? "/");
+        // Keep the focused Space of this tab on the link (the address always names it).
+        router.push(href(link.getAttribute("href") ?? "/", {}, new URLSearchParams(window.location.search).get("space")));
       }}
     >
       {children}

@@ -1,7 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { DEAD_LINK_HTML } from "./app/share/dead-link";
+import { FOCUS_COOKIE, FOCUS_MAX_AGE_S, isSpaceId } from "./lib/focus";
 import { isAppError } from "./server/errors";
-import { missingAuthEnv, SESSION_COOKIE, verifySessionToken } from "./server/session";
+import { isProduction, missingAuthEnv, SESSION_COOKIE, verifySessionToken } from "./server/session";
 import { isShareHost, shareOrigin } from "./server/share-origin";
 import { parseShareToken } from "./server/share-token";
 
@@ -17,6 +18,24 @@ const deadLink = () =>
     status: 404,
     headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "x-robots-tag": "noindex, nofollow" },
   });
+
+/**
+ * The browser writes the focus cookie itself, and Safari keeps a cookie written by a script for seven
+ * days at most. So each page load of a signed-in visitor sends the same value back from the server,
+ * good for a year. Only for a document: a response to a prefetch or a Server Action could arrive
+ * after the visitor chose All Spaces and bring the Space back. Whether the Space still exists is
+ * checked where the cookie is read (`requireFocus`), not here.
+ */
+function keepFocusCookie(request: NextRequest, response: NextResponse): NextResponse {
+  const spaceId = request.cookies.get(FOCUS_COOKIE)?.value;
+  // The router's own header (`rsc`) is not passed on to the proxy, so a page load is told by what
+  // the browser says it is fetching for, or by `Accept` in a browser that does not say.
+  const dest = request.headers.get("sec-fetch-dest");
+  const document = request.method === "GET" && (dest ? dest === "document" : (request.headers.get("accept") ?? "").includes("text/html"));
+  if (document && isSpaceId(spaceId))
+    response.cookies.set(FOCUS_COOKIE, spaceId, { sameSite: "lax", secure: isProduction(), path: "/", maxAge: FOCUS_MAX_AGE_S });
+  return response;
+}
 
 /**
  * Optimistic page guard: no valid owner cookie → /login?next=…
@@ -58,7 +77,7 @@ export function proxy(request: NextRequest) {
     return NextResponse.redirect(board);
   }
   if (pathname === "/login" || pathname === "/logout") return NextResponse.next();
-  if (verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value)) return NextResponse.next();
+  if (verifySessionToken(request.cookies.get(SESSION_COOKIE)?.value)) return keepFocusCookie(request, NextResponse.next());
   const url = request.nextUrl.clone();
   const next = pathname + search;
   url.pathname = "/login";

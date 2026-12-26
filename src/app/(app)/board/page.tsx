@@ -3,8 +3,8 @@ import { Suspense } from "react";
 import { BoardView } from "@/components/board/board-view";
 import { BoardFilterBar } from "@/components/board/filter-bar";
 import { TaskSheet } from "@/components/task/task-sheet";
-import { param, paramList, selectedSpace, spacesFilter } from "@/lib/nav";
-import { requireOwner } from "@/server/auth";
+import { param, paramList } from "@/lib/nav";
+import { requireFocus } from "@/server/focus";
 import { isAppError } from "@/server/errors";
 import * as svc from "@/server/service";
 import type { ListTasksInput } from "@/server/validation";
@@ -13,9 +13,8 @@ export const metadata: Metadata = { title: "Board" };
 
 export default async function BoardPage({ searchParams }: PageProps<"/board">) {
   const sp = await searchParams;
-  const access = await requireOwner();
-  const spaces = spacesFilter(sp);
-  const space = selectedSpace(sp);
+  const focus = await requireFocus(sp);
+  const { access, spaces, id: space } = focus;
 
   const filters = {
     type: paramList(sp, "type"),
@@ -29,9 +28,8 @@ export default async function BoardPage({ searchParams }: PageProps<"/board">) {
   const taskRef = param(sp, "task");
   const exportFilters: ListTasksInput = { ...filters, spaces };
 
-  const [settings, spaceRefs, milestones, version, list] = await Promise.all([
+  const [settings, milestones, version, list] = await Promise.all([
     svc.getSettings(access),
-    svc.listSpaceRefs(access),
     svc.listMilestones(access, { spaces }),
     svc.getVersion(access, { spaces }),
     svc
@@ -44,9 +42,7 @@ export default async function BoardPage({ searchParams }: PageProps<"/board">) {
       }),
   ]);
 
-  const activeSpaces = spaceRefs
-    .filter((s) => !s.archived)
-    .map((s) => ({ id: s.id, name: s.name, color: s.color }));
+  const activeSpaces = focus.visible;
   const assignees = Array.from(new Set(list.items.flatMap((t) => t.assignees))).sort();
   const labels = Array.from(new Set([...settings.labels, ...list.items.flatMap((t) => t.labels)]));
 

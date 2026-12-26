@@ -118,6 +118,7 @@ const BY_REF: Record<string, (access: Access, ref: string) => Promise<unknown>> 
 /** Exported functions of the canvas service files that are not reached with an `Access` and a ref. */
 const NOT_BY_REF: Record<string, readonly string[]> = {
   "scoped by the caller's Spaces, tested below": ["listCanvases", "createCanvas"],
+  "scoped by the caller's Spaces, tested in canvas-folders.test.ts": ["listCanvasFolders", "renameCanvasFolder"],
   "sums over the whole store, name nothing": ["getImageStorage"],
   "take a row or a transaction that a checked caller already holds": [
     "applyOpsTx",

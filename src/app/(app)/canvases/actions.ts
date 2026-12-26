@@ -9,19 +9,29 @@ import { baseUrlFromHeaders } from "@/server/curl-guide";
 import * as svc from "@/server/service";
 import { shareUrl } from "@/server/share-origin";
 
-// Server Actions for the canvas itself (docs/canvas/SPEC.md 8.1): create, rename, archive, restore and
-// delete, and the actions of the Versions panel (8.10) and the Share dialog (8.11). Elements go
+// Server Actions for the canvas itself (docs/canvas/SPEC.md 8.1): create, rename, move to a folder, archive,
+// restore and delete, and the actions of the Versions panel (8.10) and the Share dialog (8.11). Elements go
 // through the REST routes. A call from the canvas page passes `{ refresh: false }`, so the whole
 // canvas is not rendered again, and the page updates from the result.
 
 type Options = { refresh?: boolean };
 
-export async function createCanvasAction(input: { spaceId: string; title: string; description?: string }) {
+export async function createCanvasAction(input: { spaceId: string; title: string; description?: string; folder?: string }) {
   return runAction((a) => svc.createCanvas(a, input).then((c) => ({ ref: c.ref })));
 }
 
 export async function renameCanvasAction(ref: string, input: { title?: string; description?: string }, opts: Options = {}) {
   return runAction((a) => svc.updateCanvas(a, ref, input).then((c) => ({ ref: c.ref, title: c.title, description: c.description })), opts);
+}
+
+/** Files the canvas under a folder of its Space. "" takes it out of its folder. */
+export async function moveCanvasAction(ref: string, folder: string) {
+  return runAction((a) => svc.updateCanvas(a, ref, { folder }).then((c) => ({ ref: c.ref, folder: c.folder })));
+}
+
+/** Renames a folder on every canvas of the Space that is in it. `to: ""` removes the folder and keeps the canvases. */
+export async function renameFolderAction(input: { spaceId: string; from: string; to: string }) {
+  return runAction((a) => svc.renameCanvasFolder(a, input).then((r) => ({ to: r.to, canvases: r.canvases })));
 }
 
 export async function archiveCanvasAction(ref: string, opts: Options = {}) {

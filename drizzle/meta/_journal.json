@@ -36,6 +36,13 @@
       "when": 1798132674268,
       "tag": "0004_canvas",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1798272952195,
+      "tag": "0005_canvas_folder",
+      "breakpoints": true
     }
   ]
 }

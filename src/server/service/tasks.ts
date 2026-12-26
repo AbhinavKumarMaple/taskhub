@@ -53,6 +53,7 @@ import {
   allWordsMatch,
   archivedFilter,
   assertSpace,
+  hideOtherSpaceIds,
   diff,
   logActivity,
   resolveCreateSpace,
@@ -483,7 +484,7 @@ async function loadFull(q: DbOrTx, access: Access, ref: string): Promise<TaskFul
     attachments: fileRows.map((a) => toAttachment(t.ref, a)),
     deployHistory: deployRows.map(toDeploymentEvent),
     canvases: [...canvasLinks.values()],
-    activity: activityRows as Activity[],
+    activity: hideOtherSpaceIds(access, activityRows as Activity[]),
   };
 }
 

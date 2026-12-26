@@ -640,11 +640,12 @@ export function registerTools(server: McpServer, getAccess: GetAccess, opts: { o
   // ── Canvases ───────────────────────────────────────────────────────────────
   tool(
     "canvas_list",
-    "Canvases of your Spaces, newest change first: sheets the owner looks at, with before and after screenshots, flowcharts and notes. Call it without q first and reuse the Space's canvas. task finds the canvases that hold a frame for that task.",
+    "Canvases of your Spaces, newest change first: sheets the owner looks at, with before and after screenshots, flowcharts and notes. Call it without q first and reuse a canvas when the work belongs to its topic. A Space may file its canvases under folders: each line names the folder. task finds the canvases that hold a frame for that task.",
     {
       space_id: z.string().optional().describe("Only this Space (id)"),
       q: z.string().optional().describe("Every word must match the ref, title or description"),
       task: z.string().optional().describe("Task ref, e.g. T-12"),
+      folder: z.string().optional().describe("Only this folder, case ignored. \"none\" means the canvases in no folder"),
       include_archived: z.boolean().optional(),
     },
     async (args, access) => {
@@ -656,16 +657,18 @@ export function registerTools(server: McpServer, getAccess: GetAccess, opts: { o
 
   tool(
     "canvas_create",
-    "Create a canvas (CV-3). One canvas per project is normal: create one only when canvas_list is empty or the owner asks for a separate one. Returns the existing canvas when the Space already has one with that title.",
+    "Create a canvas (CV-3) for a new diagram or topic, when no canvas in canvas_list covers the work or the owner asks for a separate one. One canvas per diagram or topic is normal; file it with folder. Returns the existing canvas when the Space already has one with that title.",
     {
       title: z.string().describe("Short title, e.g. \"Shop UI changes\""),
       description: z.string().optional().describe("What belongs on this canvas, so other chats can tell"),
+      folder: z.string().optional().describe("Folder to file it under, e.g. \"Flows\". Use a folder canvas_list already shows when one fits. Leave out for none"),
       space_id: spaceIdArg,
     },
     async (args, access) => {
       const c = await svc.createCanvas(access, toInput(args) as Parameters<typeof svc.createCanvas>[1]);
       const name = `${c.ref} "${c.title}"`;
-      return { text: c.existing ? `${name} already exists in ${c.space.name}. Using it.` : `Created ${name} in ${c.space.name}.`, data: c };
+      const place = c.folder ? `${c.space.name}, folder "${c.folder}"` : c.space.name;
+      return { text: c.existing ? `${name} already exists in ${place}. Using it.` : `Created ${name} in ${place}.`, data: c };
     },
   );
 
@@ -701,7 +704,7 @@ export function registerTools(server: McpServer, getAccess: GetAccess, opts: { o
 
   tool(
     "canvas_edit",
-    "Change a canvas. One call does one of three things: ops (add, change, remove and lay out elements), or title/description (rename), or archived (true archives, false restores). The result is the outline of the frames you touched and a list of warnings: read both.",
+    "Change a canvas. One call does one of three things: ops (add, change, remove and lay out elements), or title/description/folder (rename, or file it under a folder), or archived (true archives, false restores). The result is the outline of the frames you touched and a list of warnings: read both.",
     {
       ref: canvasRefArg,
       ops: z.array(anyObject).optional().describe(OPS_DESCRIPTION),
@@ -709,13 +712,14 @@ export function registerTools(server: McpServer, getAccess: GetAccess, opts: { o
       summary: summaryArg,
       title: z.string().optional(),
       description: z.string().optional(),
+      folder: z.string().optional().describe("Folder to file the canvas under. \"\" takes it out of its folder"),
       archived: archivedArg,
     },
     async (args, access) => {
       const ref = String(args.ref);
       const name = cv(ref);
       const hasOps = isSet(args.ops) || isSet(args.if_seq) || isSet(args.summary);
-      const fields = toInput({ title: args.title ?? undefined, description: args.description ?? undefined });
+      const fields = toInput({ title: args.title ?? undefined, description: args.description ?? undefined, folder: args.folder ?? undefined });
       const hasFields = Object.keys(fields).length > 0;
       const hasArchived = isSet(args.archived);
       const jobs = [hasOps, hasFields, hasArchived].filter(Boolean).length;

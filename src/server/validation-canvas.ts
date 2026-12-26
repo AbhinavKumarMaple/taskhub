@@ -5,6 +5,7 @@
  * while the module loads: `taskRef` is only reached through `z.lazy`.
  */
 import { z } from "zod";
+import { folderProblem, normalizeFolder } from "@/lib/canvas/folders";
 import { ID_PATTERN, idProblem, RESERVED_ID } from "@/lib/canvas/ids";
 import {
   COORD_MAX,
@@ -28,6 +29,7 @@ import {
   MAX_DESCRIPTION,
   MAX_ELEMENT_SIDE,
   MAX_ELEMENTS_PER_CANVAS,
+  MAX_FOLDER,
   MAX_FRAMES_PER_CANVAS,
   MAX_GRAPH_EDGES,
   MAX_GRAPH_NODES,
@@ -705,24 +707,43 @@ const spaceIdField = z
   .regex(/^sp_[a-z2-7]{10}$/, "must be a Space id (sp_…)");
 const title = z.string().trim().min(1, "required").max(MAX_TITLE);
 const description = z.string().trim().max(MAX_DESCRIPTION);
+/** A folder name as it is stored. "" and null both mean no folder. */
+const folder = z
+  .string()
+  .nullable()
+  .transform((v) => normalizeFolder(v))
+  .superRefine((v, ctx) => {
+    const problem = folderProblem(v);
+    if (problem) ctx.addIssue({ code: "custom", message: problem });
+  });
 
 export const createCanvasInput = z.object({
   title,
   description: description.optional(),
+  folder: folder.optional(),
   spaceId: spaceIdField.optional(),
 });
-export const updateCanvasInput = z.object({ title: title.optional(), description: description.optional() });
+export const updateCanvasInput = z.object({ title: title.optional(), description: description.optional(), folder: folder.optional() });
 export const listCanvasesInput = z
   .object({
     spaces: stringOrList.optional(),
     q: z.string().trim().max(500).optional(),
     /** Only canvases that hold a live frame or compare with this task. */
     task: taskField.optional(),
+    /** Only this folder, case ignored. `none` means the canvases in no folder. */
+    folder: z.string().transform((v) => normalizeFolder(v)).pipe(z.string().min(1, "required").max(MAX_FOLDER)).optional(),
     includeArchived: bool.optional(),
     archivedOnly: bool.optional(),
   })
   .default({});
 export type ListCanvasesInput = z.input<typeof listCanvasesInput>;
+export const listFoldersInput = z.object({ spaces: stringOrList.optional() }).default({});
+/** `to: ""` takes every canvas out of the folder. */
+export const renameFolderInput = z.object({
+  from: folder.pipe(z.string().min(1, "required")),
+  to: folder,
+  spaceId: spaceIdField.optional(),
+});
 export const getCanvasInput = z.object({ include: z.enum(["elements"]).optional() }).default({});
 
 // A canvas holds at most this many, so a longer list cannot name things that exist.

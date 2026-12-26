@@ -1,4 +1,10 @@
-/** URL helpers shared by server pages and client components. The selected Space is `?space=`. */
+/**
+ * URL helpers shared by server pages and client components.
+ *
+ * Links carry the focused Space as `?space=`, but a page never reads that param itself: which Space
+ * is shown is decided by `requireFocus()` in src/server/focus.ts (the param, else the remembered
+ * Space, and the lock over both).
+ */
 
 export type SearchParamsRecord = Record<string, string | string[] | undefined>;
 
@@ -19,19 +25,7 @@ export function paramList(sp: SearchParamsRecord | undefined, key: string): stri
     .filter(Boolean);
 }
 
-/** The selected Space id (from `?space=`), or undefined for "All Spaces". */
-export function selectedSpace(sp: SearchParamsRecord | undefined): string | undefined {
-  const s = param(sp, "space");
-  return s && /^sp_[a-z2-7]{10}$/.test(s) ? s : undefined;
-}
-
-/** `spaces` filter for service calls from the selected Space. */
-export function spacesFilter(sp: SearchParamsRecord | undefined): string[] | undefined {
-  const s = selectedSpace(sp);
-  return s ? [s] : undefined;
-}
-
-/** Build `path?query` keeping the selected Space; `null`/`undefined`/"" values are dropped. */
+/** Build `path?query` keeping the focused Space; `null`/`undefined`/"" values are dropped. */
 export function href(
   path: string,
   params: Record<string, string | number | boolean | string[] | null | undefined> = {},

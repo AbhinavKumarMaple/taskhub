@@ -25,8 +25,12 @@ export type ActivityAction =
   | "attached"
   | "deployed";
 
-/** `{ actor, spaces }` — every service call takes one. `spaces: 'all'` = owner. */
-export type Access = { actor: string; spaces: "all" | string[] };
+/**
+ * `{ actor, spaces }` — every service call takes one. `spaces: 'all'` = owner.
+ * `owner: true` with a list of Spaces is the owner focused on those Spaces (Space focus): the owner's
+ * rights, but only those Spaces can be read or written.
+ */
+export type Access = { actor: string; spaces: "all" | string[]; owner?: boolean };
 
 export type FieldChanges = Record<string, { from: unknown; to: unknown }>;
 

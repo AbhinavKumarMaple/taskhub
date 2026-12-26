@@ -2,6 +2,7 @@
 
 import { redirect } from "next/navigation";
 import { runAction, type ActionResult } from "@/server/actions";
+import { Conflict } from "@/server/errors";
 import { safeNext } from "@/server/session";
 import * as svc from "@/server/service";
 import type { DecisionStatus, SpaceColor } from "@/lib/types";
@@ -98,30 +99,44 @@ async function deleteThenGo<T>(fn: () => Promise<ActionResult<T>>, redirectTo?: 
 }
 
 // ── Spaces ───────────────────────────────────────────────────────────────────
+// Managing Spaces reaches every Space, focused or not, unless "Hide other Spaces" is on.
+const ALL_SPACES = { allSpaces: true };
+
 export async function createSpaceAction(input: { name: string; description?: string; color?: SpaceColor }) {
-  return runAction((a) => svc.createSpace(a, input));
+  return runAction(
+    (a, focus) => {
+      // A Space made while the others are hidden would vanish from the page the moment it exists.
+      if (focus.locked) throw new Conflict("Show all Spaces before you create a new one.");
+      return svc.createSpace(a, input);
+    },
+    ALL_SPACES,
+  );
 }
 
 export async function updateSpaceAction(
   id: string,
   input: { name?: string; description?: string; color?: SpaceColor },
 ) {
-  return runAction((a) => svc.updateSpace(a, id, input));
+  return runAction((a) => svc.updateSpace(a, id, input), ALL_SPACES);
 }
 
 export async function regenerateSpaceKeyAction(id: string) {
-  return runAction((a) => svc.regenerateKey(a, id));
+  return runAction((a) => svc.regenerateKey(a, id), ALL_SPACES);
 }
 
 export async function archiveSpaceAction(id: string) {
-  return runAction((a) => svc.archiveSpace(a, id));
+  return runAction((a) => svc.archiveSpace(a, id), ALL_SPACES);
 }
 
 export async function restoreSpaceAction(id: string) {
-  return runAction((a) => svc.restoreSpace(a, id));
+  return runAction((a) => svc.restoreSpace(a, id), ALL_SPACES);
 }
 
 // ── Settings ─────────────────────────────────────────────────────────────────
 export async function updateSettingsAction(input: UpdateSettingsInput) {
-  return runAction((a) => svc.updateSettings(a, input));
+  return runAction((a, focus) => {
+    // Settings are shared by every Space: the answer would carry their lists.
+    if (focus.locked) throw new Conflict("Show all Spaces before you change settings.");
+    return svc.updateSettings(a, input);
+  });
 }

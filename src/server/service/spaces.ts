@@ -4,7 +4,7 @@ import { spaces, tasks } from "../db/schema";
 import { Conflict } from "../errors";
 import { createSpaceInput, listSpacesInput, parse, spaceId as spaceIdSchema, updateSpaceInput } from "../validation";
 import type { Access, Space, SpaceColor, SpaceWithCounts } from "@/lib/types";
-import { diff, loadSpace, logActivity, newSpaceId, newSpaceKey, withTx } from "./context";
+import { diff, isOwner, loadSpace, logActivity, newSpaceId, newSpaceKey, withTx } from "./context";
 import { loadSettings } from "./settings";
 
 function shape(row: typeof spaces.$inferSelect): Space {
@@ -25,14 +25,16 @@ function shape(row: typeof spaces.$inferSelect): Space {
  * has a given name.
  */
 async function assertNameFree(q: DbOrTx, access: Access, name: string, exceptId?: string) {
-  if (access.spaces !== "all" && access.spaces.length === 0) return;
+  // The owner focused on one Space still owns every Space: the name must be free among all of them.
+  const everySpace = isOwner(access);
+  if (!everySpace && access.spaces.length === 0) return;
   const [row] = await q
     .select({ id: spaces.id })
     .from(spaces)
     .where(
       and(
         sql`lower(${spaces.name}) = lower(${name})`,
-        access.spaces === "all" ? undefined : inArray(spaces.id, access.spaces),
+        everySpace ? undefined : inArray(spaces.id, access.spaces as string[]),
         exceptId ? sql`${spaces.id} <> ${exceptId}` : undefined,
       ),
     )

@@ -4,17 +4,17 @@ import { DraftsList } from "@/components/lists/drafts-list";
 import { NewDraftButton } from "@/components/lists/new-draft-button";
 import { TaskSheetSlot } from "@/components/lists/task-sheet-slot";
 import { EmptyState, PageHeader } from "@/components/ui/misc";
-import { param, spacesFilter } from "@/lib/nav";
-import { requireOwner } from "@/server/auth";
+import { param } from "@/lib/nav";
+import { requireFocus } from "@/server/focus";
 import * as svc from "@/server/service";
 
 export const metadata: Metadata = { title: "Drafts" };
 
 export default async function DraftsPage({ searchParams }: PageProps<"/drafts">) {
   const sp = await searchParams;
-  const access = await requireOwner();
+  const { access, spaces } = await requireFocus(sp);
   const list = await svc.listTasks(access, {
-    spaces: spacesFilter(sp),
+    spaces,
     drafts: "only",
     sort: "updated",
     order: "desc",

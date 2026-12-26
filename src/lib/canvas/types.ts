@@ -355,6 +355,8 @@ export type CanvasSummary = {
   space: SpaceRef;
   title: string;
   description: string;
+  /** The folder inside the Space, or "" for none. */
+  folder: string;
   seq: number;
   frameCount: number;
   elementCount: number;
@@ -367,6 +369,11 @@ export type CanvasSummary = {
   /** Only with a `task` filter: the keys of the frames that hold that task. */
   frames?: string[];
 };
+
+/** One folder of a Space, with the number of its canvases that are not archived. */
+export type CanvasFolder = { space: SpaceRef; name: string; canvases: number };
+
+export type FolderRename = { space: SpaceRef; from: string; to: string; canvases: number };
 
 export type FrameIndexEntry = {
   id: string;

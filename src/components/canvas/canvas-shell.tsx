@@ -31,9 +31,9 @@ import {
   X,
 } from "lucide-react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { startTransition, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import type { archiveCanvasAction, renameCanvasAction, restoreCanvasAction } from "@/app/(app)/canvases/actions";
+import type { archiveCanvasAction, createCanvasAction, renameCanvasAction, restoreCanvasAction } from "@/app/(app)/canvases/actions";
 import { EditableTitle, useUnsavedWarning } from "@/components/content/editable";
 import { useActionRunner } from "@/components/content/use-action";
 import { ThemeToggle, useTheme, type ThemePref } from "@/components/theme";
@@ -48,6 +48,7 @@ import type { Box, Point } from "@/lib/canvas/geometry";
 import { canvasHref, href } from "@/lib/nav";
 import type { SpaceRef } from "@/lib/types";
 import type { CanvasHead, CanvasPageMode } from "./canvas-static";
+import { CanvasSwitcher, type SwitcherCanvas } from "./canvas-switcher";
 import { arrivalText, byChat, CanvasView, hashTarget, useCanvasView, useSeqPolling, type Arrival, type ViewApi } from "./canvas-view";
 import { AreaPicker } from "./export/area-picker";
 import { DEFAULT_EXPORT_PREFS, ExportDialog, type ExportPreset, type ExportPrefs } from "./export/export-dialog";
@@ -78,6 +79,8 @@ export type CanvasShellProps = {
    * share page's bundle holds no reference to an owner action.
    */
   actions?: CanvasActions;
+  /** Owner page only: the folder of this canvas ("" for none) and the canvases of its Space that are not archived, for the switcher beside the title. */
+  switcher?: { folder: string; canvases: SwitcherCanvas[] };
   /** Owner page only: what the Share button shows. */
   links?: { active: number; edit: number };
   /** Share page only: the link's mode and expiry, as the server computed them. */
@@ -86,7 +89,12 @@ export type CanvasShellProps = {
   children: React.ReactNode;
 };
 
-export type CanvasActions = { rename: typeof renameCanvasAction; archive: typeof archiveCanvasAction; restore: typeof restoreCanvasAction };
+export type CanvasActions = {
+  rename: typeof renameCanvasAction;
+  archive: typeof archiveCanvasAction;
+  restore: typeof restoreCanvasAction;
+  create: typeof createCanvasAction;
+};
 
 /** The editor chunk. Only its type is named here: the code arrives through `loadEditor`. */
 type EditorModule = typeof import("./editor/canvas-editor");
@@ -359,7 +367,7 @@ const EDGE_CLASS: Record<NonNullable<Arrival["offscreen"]>, string> = {
  * server rendered. The editor's parts are slots: the Read and Edit choice, the load state and the
  * places for the tool rail, the inspector and the save status are here for build unit 7.
  */
-export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase, space, actions, links, share, children }: CanvasShellProps) {
+export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase, space, actions, switcher, links, share, children }: CanvasShellProps) {
   const owner = mode === "owner";
   const ref = canvas.ref ?? "";
   const router = useRouter();
@@ -830,6 +838,11 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             >
               <ArrowLeft className="size-4" aria-hidden />
             </Link>
+            {switcher?.folder && (
+              <span className="max-w-40 shrink-0 truncate text-xs text-fg-subtle @max-6xl:hidden" title={`Folder: ${switcher.folder}`}>
+                {switcher.folder} /
+              </span>
+            )}
             {/* The title keeps room for about twelve characters, and the field it turns into takes the free room of the bar. */}
             <div
               ref={titleBox}
@@ -845,6 +858,15 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
                 className="truncate text-[14px]! leading-6! [&_button]:mx-0 [&_span]:truncate"
               />
             </div>
+            {space && actions && switcher && (
+              <CanvasSwitcher
+                current={{ ref, title: shownTitle, folder: switcher.folder }}
+                canvases={switcher.canvases}
+                space={space}
+                create={actions.create}
+                beforeLeave={editorSaved}
+              />
+            )}
             <span className="shrink-0 font-mono text-xs text-fg-subtle @max-6xl:hidden">{ref}</span>
             {space && <SpaceChip space={space} className="@max-6xl:hidden" />}
           </>
@@ -1190,6 +1212,16 @@ function newestFrame(rows: readonly { kind: string; id: string; frame: string | 
 
 const focusOnMount = (el: HTMLElement | null) => el?.focus();
 
+/** The link back to the list, keeping the focused Space of this tab (the address always names it). */
+function BackToCanvases() {
+  const space = useSearchParams().get("space");
+  return (
+    <Link href={href("/canvases", {}, space)} className="text-[13px] text-accent underline underline-offset-2">
+      Back to canvases
+    </Link>
+  );
+}
+
 /** What replaces the canvas when it, or the link, is gone (8.13 and 8.11). */
 function Gone({ owner, unsent }: { owner: boolean; unsent: number }): ReactNode {
   const lost = unsent > 0 ? <p className="max-w-md text-[13px] text-fg-muted">Changes that were not saved yet are lost.</p> : null;
@@ -1201,9 +1233,7 @@ function Gone({ owner, unsent }: { owner: boolean; unsent: number }): ReactNode 
             This canvas is no longer available.
           </h2>
           {lost}
-          <Link href="/canvases" className="text-[13px] text-accent underline underline-offset-2">
-            Back to canvases
-          </Link>
+          <BackToCanvases />
         </>
       ) : (
         <>

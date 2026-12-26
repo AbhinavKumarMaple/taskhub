@@ -24,7 +24,16 @@ import {
 import { ArchivedChip } from "./shared";
 import { useActionRunner } from "./use-action";
 
-export function SpacesView({ spaces, statuses }: { spaces: SpaceWithCounts[]; statuses: string[] }) {
+export function SpacesView({
+  spaces,
+  statuses,
+  locked = false,
+}: {
+  spaces: SpaceWithCounts[];
+  statuses: string[];
+  /** "Hide other Spaces" is on: only the locked Space is listed and no Space can be created. */
+  locked?: boolean;
+}) {
   const [editing, setEditing] = useState<SpaceWithCounts | "new" | null>(null);
   const [regenerating, setRegenerating] = useState<SpaceWithCounts | null>(null);
   const [archiving, setArchiving] = useState<SpaceWithCounts | null>(null);
@@ -47,11 +56,17 @@ export function SpacesView({ spaces, statuses }: { spaces: SpaceWithCounts[]; st
     <div>
       <PageHeader
         title="Spaces"
-        description="Each Space is a separate board. A chat can only see the Spaces whose key it holds; give a chat another key to share that work with it."
+        description={
+          locked
+            ? "Other Spaces are hidden. Show all Spaces from the Space switcher to manage them or create one."
+            : "Each Space is a separate board. A chat can only see the Spaces whose key it holds; give a chat another key to share that work with it."
+        }
         actions={
-          <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
-            New Space
-          </Button>
+          !locked && (
+            <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
+              New Space
+            </Button>
+          )
         }
       />
 
@@ -61,11 +76,17 @@ export function SpacesView({ spaces, statuses }: { spaces: SpaceWithCounts[]; st
         <EmptyState
           icon={<Layers />}
           title="No active Spaces"
-          description="Create a Space for a project or for one chat's work. You get a key to hand to the chat."
+          description={
+            locked
+              ? "Show all Spaces from the Space switcher to see them."
+              : "Create a Space for a project or for one chat's work. You get a key to hand to the chat."
+          }
           action={
-            <Button variant="primary" size="sm" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
-              New Space
-            </Button>
+            !locked && (
+              <Button variant="primary" size="sm" icon={<Plus className="size-3.5" />} onClick={() => setEditing("new")}>
+                New Space
+              </Button>
+            )
           }
         />
       ) : (

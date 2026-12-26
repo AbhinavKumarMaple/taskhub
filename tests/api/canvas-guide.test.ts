@@ -254,7 +254,7 @@ describe("every example in the curl guide runs as written", () => {
     const env = { TASKHUB_TOKEN: TOKEN, TASKHUB_KEY: key };
     const text = rule(GUIDE, 10);
 
-    // "List every canvas of the Space, without q. Create one only when the list is empty."
+    // "List every canvas of the Space, without q."
     const first = curlsIn(text, env)[0];
     expect(first).toMatchObject({ method: "GET", url: `${ORIGIN}/api/v1/canvases` });
     expect(await send(first)).toMatchObject({ status: 200, body: [] });
@@ -393,6 +393,8 @@ describe("the endpoints group of the curl guide", () => {
       "PATCH /canvases/{ref}",
       "POST /canvases/{ref}/archive",
       "POST /canvases/{ref}/restore",
+      "GET /canvases/folders",
+      "PATCH /canvases/folders",
       "GET /canvases/{ref}/outline",
       "GET /canvases/{ref}/elements",
       "POST /canvases/{ref}/ops",
@@ -420,6 +422,13 @@ describe("the endpoints group of the curl guide", () => {
     expect(await ok("GET", `/canvases?task=${task}`)).toEqual([]);
     expect(await ok("GET", `/canvases/${ref}`)).toMatchObject({ ref, frames: [], looseCount: 0 });
     expect(await ok("PATCH", `/canvases/${ref}`, { title: "Shop flows and notes" })).toMatchObject({ title: "Shop flows and notes" });
+
+    // Folders: file the canvas, list by folder, list the folders, rename one.
+    expect(await ok("PATCH", `/canvases/${ref}`, { folder: "Flows" })).toMatchObject({ folder: "Flows" });
+    expect(await ok("GET", "/canvases?folder=flows")).toHaveLength(1);
+    expect(await ok("GET", "/canvases?folder=none")).toEqual([]);
+    expect(await ok("GET", "/canvases/folders")).toMatchObject([{ name: "Flows", canvases: 1 }]);
+    expect(await ok("PATCH", "/canvases/folders", { from: "Flows", to: "User flows" })).toMatchObject({ from: "Flows", to: "User flows", canvases: 1 });
 
     // The three upload forms of the group.
     const file = await send({ method: "POST", url: `${ORIGIN}/api/v1/canvases/${ref}/assets`, headers: [...AUTH, ["X-Space-Key", key]], file: "form.webp" }, { "form.webp": webp() });

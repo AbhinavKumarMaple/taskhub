@@ -9,7 +9,7 @@ export const GET = api<P>(async ({ access, params, query }) =>
   svc.getCanvas(access, params.ref, { include: oneParam(query.include) as "elements" | undefined }),
 );
 
-/** PATCH {title?, description?} */
+/** PATCH {title?, description?, folder?}. `folder: ""` or null takes the canvas out of its folder. */
 export const PATCH = api<P>(async ({ req, access, params }) => svc.updateCanvas(access, params.ref, await bodyOf(req)));
 
 /** DELETE: owner only, archived canvases only. */

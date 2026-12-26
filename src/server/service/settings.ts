@@ -1,4 +1,4 @@
-import { eq, sql } from "drizzle-orm";
+import { eq, inArray, sql } from "drizzle-orm";
 import { getDb, type DbOrTx } from "../db";
 import { deploymentEvents, settings, statusEvents, tasks } from "../db/schema";
 import { Conflict, Invalid } from "../errors";
@@ -52,9 +52,30 @@ export async function loadSettings(tx: DbOrTx): Promise<Settings> {
   return shape(created);
 }
 
-/** Readable by everyone (chats need the vocabulary). */
-export async function getSettings(_access: Access): Promise<Settings> {
-  void _access;
+/**
+ * Readable by everyone (chats need the vocabulary).
+ *
+ * Settings belong to no Space, but the label list is words taken from the work of every Space. For
+ * the owner focused on one Space (see Space focus) a label that only tasks of other Spaces carry is
+ * left out, so a label named after hidden work is not offered in a filter or a picker. Labels no
+ * task uses yet stay. The Settings page reads the whole list with `getAllSettings`.
+ */
+export async function getSettings(access: Access): Promise<Settings> {
+  const db = await getDb();
+  const all = await loadSettings(db);
+  if (access.spaces === "all" || access.owner !== true) return all;
+  const inReach = access.spaces.length ? sql`bool_or(${inArray(tasks.spaceId, access.spaces)})` : sql`false`;
+  const rows = await db
+    .select({ label: sql<string>`l.label`, mine: sql<boolean>`${inReach}` })
+    .from(sql`${tasks} cross join lateral unnest(${tasks.labels}) as l(label)`)
+    .groupBy(sql`l.label`);
+  const elsewhereOnly = new Set(rows.filter((r) => !r.mine).map((r) => r.label));
+  return { ...all, labels: all.labels.filter((l) => !elsewhereOnly.has(l)) };
+}
+
+/** Every setting, whatever the focus. Owner only: for the Settings page, which edits the lists for every Space. */
+export async function getAllSettings(access: Access): Promise<Settings> {
+  requireOwnerAccess(access);
   return loadSettings(await getDb());
 }
 

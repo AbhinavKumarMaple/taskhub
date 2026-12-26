@@ -23,6 +23,7 @@ export const MAX_GRAPH_EDGES = 200;
 export const MAX_ID_LENGTH = 64;
 export const MAX_TITLE = 200;
 export const MAX_DESCRIPTION = 5000;
+export const MAX_FOLDER = 60;
 export const MAX_NOTE_TEXT = 10_000;
 export const MAX_SHAPE_LABEL = 500;
 export const MAX_CONNECTOR_LABEL = 200;

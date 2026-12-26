@@ -3,7 +3,8 @@ import { headers } from "next/headers";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Markdown } from "@/components/ui/markdown";
 import { PageHeader } from "@/components/ui/misc";
-import { requireOwner } from "@/server/auth";
+import { OWNER_ACCESS } from "@/server/auth";
+import { requireFocus } from "@/server/focus";
 import { TRACKING_RULES } from "@/server/instructions";
 import * as svc from "@/server/service";
 import { authEnv } from "@/server/session";
@@ -19,8 +20,10 @@ async function publicOrigin(): Promise<string> {
   return `${proto}://${host}`;
 }
 
-export default async function ConnectPage() {
-  const access = await requireOwner();
+export default async function ConnectPage({ searchParams }: PageProps<"/connect">) {
+  const focus = await requireFocus(await searchParams);
+  // Any Space can be connected, focused or not. With "Hide other Spaces" on, only the locked one.
+  const access = focus.locked ? focus.access : OWNER_ACCESS;
   const [origin, spaces] = await Promise.all([publicOrigin(), svc.listSpaces(access)]);
   const token = authEnv("AGENT_TOKEN");
 
@@ -31,7 +34,7 @@ export default async function ConnectPage() {
         description="Give a chat access to Taskhub over MCP or the REST API, and paste the tracking rules into its instructions."
       />
       <div className="space-y-4">
-        <ConnectView origin={origin} token={token} spaces={spaces.map((s) => ({ id: s.id, name: s.name, key: s.key }))} />
+        <ConnectView key={focus.id ?? "all"} origin={origin} token={token} focused={focus.id} spaces={spaces.map((s) => ({ id: s.id, name: s.name, key: s.key }))} />
 
         <section className="space-y-3 rounded-lg border border-border bg-surface p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">

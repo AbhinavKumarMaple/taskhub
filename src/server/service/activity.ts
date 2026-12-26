@@ -3,7 +3,7 @@ import { getDb } from "../db";
 import { activity, canvases, decisions, documents, milestones, tasks } from "../db/schema";
 import { listActivityInput, parse } from "../validation";
 import type { Access, Activity, ActivityPage, NavCounts } from "@/lib/types";
-import { assertSpace, effectiveSpaces, spaceScope } from "./context";
+import { assertSpace, effectiveSpaces, hideOtherSpaceIds, spaceScope } from "./context";
 import { loadSettings } from "./settings";
 
 /** Activity timeline, newest first. Owner also sees settings rows (no Space). */
@@ -36,7 +36,7 @@ export async function listActivity(
     .orderBy(desc(activity.id))
     .limit(limit);
   return {
-    items: rows as Activity[],
+    items: hideOtherSpaceIds(access, rows as Activity[]),
     nextBefore: rows.length === limit ? rows[rows.length - 1].id : null,
   };
 }

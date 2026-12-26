@@ -6,12 +6,16 @@ import {
   BarChart3,
   Check,
   ChevronsUpDown,
+  Eye,
+  EyeOff,
   FileText,
   Flag,
+  Folder,
   KanbanSquare,
   Layers,
   LayoutGrid,
   List,
+  Lock,
   LogOut,
   Monitor,
   Moon,
@@ -29,18 +33,22 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import { buttonClass } from "@/components/ui/button";
 import { SpaceDot } from "@/components/ui/chip";
 import { Kbd } from "@/components/ui/misc";
 import { ThemeToggle, useTheme } from "@/components/theme";
+import { sameFolder } from "@/lib/canvas/folders";
 import { cn } from "@/lib/cn";
 import { href, NAV_ITEMS, type NavKey } from "@/lib/nav";
 import { nextThemePref, SIDEBAR_SHORTCUT_LABEL, sidebarToggleLabel } from "@/lib/sidebar-state";
 import type { NavCounts, SpaceColor } from "@/lib/types";
+import { setSpaceLockAction } from "@/server/actions/focus-actions";
 import { useShell } from "./app-shell";
 import { CommandPalette, openPalette } from "./command-palette";
 import { sidebarIsDocked, toggleSidebar, useSidebarCollapsed } from "./sidebar-collapse";
+import { useSidebarCanvasFolders } from "./sidebar-folders";
+import { useLockAcrossTabs, useSpaceFocus, writeSpaceCookie } from "./space-focus";
 
 /*
  * Collapsed form (icon rail): every class that differs is keyed on <html data-sidebar="collapsed"> at
@@ -85,7 +93,27 @@ function listPathFor(pathname: string) {
   return m ? `/${m[1]}` : pathname;
 }
 
-function SpaceSwitcher({ spaces, current }: { spaces: SidebarSpace[]; current?: SidebarSpace }) {
+const MENU_ROW =
+  "flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[13px] hover:bg-surface-2 focus:bg-surface-2 focus:outline-none";
+
+/**
+ * The Space switcher. Choosing a Space focuses the whole app on it; "Hide other Spaces" in the
+ * footer locks that for screen sharing. While locked the list holds the focused Space and one
+ * "Show all Spaces" action, and no other Space is in the page at all.
+ */
+function SpaceSwitcher({
+  spaces,
+  current,
+  locked,
+  lockPending,
+  onLock,
+}: {
+  spaces: SidebarSpace[];
+  current?: SidebarSpace;
+  locked: boolean;
+  lockPending: boolean;
+  onLock: (on: boolean) => void;
+}) {
   const [open, setOpen] = useState(false);
   const router = useRouter();
   const pathname = usePathname();
@@ -103,6 +131,8 @@ function SpaceSwitcher({ spaces, current }: { spaces: SidebarSpace[]; current?: 
 
   const choose = (id: string | null) => {
     setOpen(false);
+    // Only the cookie, before the request goes out: the address changes with the navigation below.
+    writeSpaceCookie(id);
     const q = new URLSearchParams(sp.toString());
     q.delete("task");
     q.delete("page");
@@ -113,9 +143,10 @@ function SpaceSwitcher({ spaces, current }: { spaces: SidebarSpace[]; current?: 
   };
 
   const options: { id: string | null; name: string; color?: SpaceColor }[] = [
-    { id: null, name: "All Spaces" },
+    ...(locked ? [] : [{ id: null, name: "All Spaces" }]),
     ...spaces.map((s) => ({ id: s.id, name: s.name, color: s.color })),
   ];
+  const label = current?.name ?? (locked ? "No Space" : "All Spaces");
 
   return (
     <div
@@ -135,11 +166,17 @@ function SpaceSwitcher({ spaces, current }: { spaces: SidebarSpace[]; current?: 
         aria-haspopup="listbox"
         aria-expanded={open}
         onClick={() => setOpen((o) => !o)}
-        data-tip={`Space: ${current?.name ?? "All Spaces"}`}
+        data-tip={locked ? `Space: ${label}. Other Spaces are hidden` : `Space: ${label}`}
         className="flex h-8 w-full items-center gap-2 rounded-md border border-border bg-surface px-2 text-left text-[13px] hover:bg-surface-2 lg:in-data-[sidebar=collapsed]:justify-center lg:in-data-[sidebar=collapsed]:px-0"
       >
         {current ? <SpaceDot color={current.color} /> : <LayoutGrid className="size-3.5 text-fg-subtle" aria-hidden />}
-        <span className="min-w-0 flex-1 truncate font-medium lg:in-data-[sidebar=collapsed]:sr-only">{current?.name ?? "All Spaces"}</span>
+        <span className="min-w-0 flex-1 truncate font-medium lg:in-data-[sidebar=collapsed]:sr-only">{label}</span>
+        {locked && (
+          <span className="lg:in-data-[sidebar=collapsed]:hidden" title="Other Spaces are hidden">
+            <Lock className="size-3 text-fg-subtle" aria-hidden />
+            <span className="sr-only">Other Spaces are hidden</span>
+          </span>
+        )}
         <ChevronsUpDown className="size-3.5 text-fg-subtle lg:in-data-[sidebar=collapsed]:hidden" aria-hidden />
       </button>
       {open && (
@@ -157,8 +194,8 @@ function SpaceSwitcher({ spaces, current }: { spaces: SidebarSpace[]; current?: 
                 role="option"
                 aria-selected={selected}
                 autoFocus={selected || (i === 0 && !current)}
-                onClick={() => choose(o.id)}
-                className="flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[13px] hover:bg-surface-2 focus:bg-surface-2 focus:outline-none"
+                onClick={() => (selected ? setOpen(false) : choose(o.id))}
+                className={MENU_ROW}
               >
                 {o.color ? <SpaceDot color={o.color} /> : <LayoutGrid className="size-3.5 text-fg-subtle" aria-hidden />}
                 <span className="min-w-0 flex-1 truncate">{o.name}</span>
@@ -166,7 +203,22 @@ function SpaceSwitcher({ spaces, current }: { spaces: SidebarSpace[]; current?: 
               </button>
             );
           })}
-          <div className="my-1 h-px bg-border" />
+          {options.length > 0 && <div className="my-1 h-px bg-border" />}
+          <button
+            type="button"
+            role="option"
+            aria-selected={false}
+            disabled={lockPending || (!locked && !current)}
+            title={!locked && !current ? "Choose a Space first" : undefined}
+            onClick={() => {
+              setOpen(false);
+              onLock(!locked);
+            }}
+            className={cn(MENU_ROW, "text-fg-muted hover:text-fg disabled:pointer-events-none disabled:opacity-50")}
+          >
+            {locked ? <Eye className="size-3.5" aria-hidden /> : <EyeOff className="size-3.5" aria-hidden />}
+            <span className="min-w-0 flex-1 truncate">{locked ? "Show all Spaces" : "Hide other Spaces"}</span>
+          </button>
           <Link
             href={href("/spaces", {}, current?.id)}
             onClick={() => setOpen(false)}
@@ -246,23 +298,43 @@ function useRailTips() {
   return { handlers, node, hide };
 }
 
-/** Left navigation. Keeps `?space=` on every link. Also mounts the ⌘K palette. */
+/** Left navigation. Keeps the focused Space on every link. Also mounts the ⌘K palette. */
 export function Sidebar({
   spaces,
   counts,
   stopped = [],
+  locked = false,
+  remembered = null,
 }: {
+  /** The Spaces the switcher offers: every active Space, or the locked Space alone. */
   spaces: SidebarSpace[];
   counts: Record<string, NavCounts>;
   /** Stopped statuses (Blocked): the "Blocked" item lists tasks in these. */
   stopped?: string[];
+  /** "Hide other Spaces" is on. */
+  locked?: boolean;
+  /** The focused Space the server resolved from the cookies. */
+  remembered?: string | null;
 }) {
   const pathname = usePathname();
   const sp = useSearchParams();
   const { setMobileOpen } = useShell();
-  const spaceId = sp.get("space") ?? undefined;
-  const current = spaces.find((s) => s.id === spaceId);
+  const current = useSpaceFocus(spaces, locked, remembered);
   const c = counts[current?.id ?? "all"] ?? counts.all;
+  // Folders are listed only where they are used: on the Canvases pages of one focused Space.
+  const pageFolders = useSidebarCanvasFolders(current?.id);
+  const folders = pathname.startsWith("/canvases") ? pageFolders : [];
+  const openFolder = pathname === "/canvases" ? sp.get("folder") : null;
+  const folderIsOpen = openFolder !== null && folders.some((f) => sameFolder(openFolder, f.name));
+  const [lockPending, startLock] = useTransition();
+  // Turning the lock on loads the document again: what the browser already held of the other Spaces
+  // (the switcher's list, pages kept for Back) goes with the old document. Off only needs the re-render.
+  const setLock = (on: boolean) =>
+    startLock(async () => {
+      const r = await setSpaceLockAction(on);
+      if (r.ok && on) window.location.reload();
+    });
+  useLockAcrossTabs(locked);
   const collapsed = useSidebarCollapsed();
   const tips = useRailTips();
 
@@ -310,7 +382,7 @@ export function Sidebar({
       </div>
 
       <div className="flex flex-col gap-2 px-3 pb-2 lg:in-data-[sidebar=collapsed]:px-2">
-        <SpaceSwitcher spaces={spaces} current={current} />
+        <SpaceSwitcher spaces={spaces} current={current} locked={locked} lockPending={lockPending} onLock={setLock} />
         <button
           type="button"
           onClick={() => openPalette()}
@@ -333,7 +405,10 @@ export function Sidebar({
             const active =
               item.key === "blocked"
                 ? isBlockedView
-                : (pathname === item.path || pathname.startsWith(item.path + "/")) && !(item.key === "tasks" && isBlockedView);
+                : (pathname === item.path || pathname.startsWith(item.path + "/")) &&
+                  !(item.key === "tasks" && isBlockedView) &&
+                  // An open folder is the highlighted row, not Canvases above it.
+                  !(item.key === "canvases" && folderIsOpen);
             const countKey = COUNTED[item.key];
             const n = countKey ? c?.[countKey] : undefined;
             const gap = i === 9 || i === 11; // groups: work · insight · admin
@@ -373,6 +448,32 @@ export function Sidebar({
                     />
                   )}
                 </Link>
+                {item.key === "canvases" && folders.length > 0 && (
+                  // Not on the icon rail: a folder has no icon of its own, and the Canvases icon leads to all of them.
+                  <ul aria-label="Canvas folders" className="mt-px flex flex-col gap-px lg:in-data-[sidebar=collapsed]:hidden">
+                    {folders.map((f) => {
+                      const here = openFolder !== null && sameFolder(openFolder, f.name);
+                      return (
+                        <li key={f.name}>
+                          <Link
+                            href={href("/canvases", { folder: f.name }, current?.id)}
+                            aria-current={here ? "page" : undefined}
+                            className={cn(
+                              "flex h-7 items-center gap-2.5 rounded-md pr-2 pl-[26px] text-[13px] transition-colors",
+                              here ? "bg-surface-2 font-medium text-fg" : "text-fg-muted hover:bg-surface-2 hover:text-fg",
+                            )}
+                          >
+                            <Folder className={cn("size-3.5 shrink-0", here ? "text-fg" : "text-fg-subtle")} aria-hidden />
+                            <span className="flex-1 truncate" title={f.name}>
+                              {f.name}
+                            </span>
+                            <span className="text-xs tabular-nums text-fg-subtle">{f.canvases}</span>
+                          </Link>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                )}
               </li>
             );
           })}
@@ -393,7 +494,7 @@ export function Sidebar({
         </form>
       </div>
 
-      <CommandPalette spaceId={current?.id} spaces={spaces} />
+      <CommandPalette spaceId={current?.id} spaces={spaces} locked={locked} onLock={setLock} />
       {tips.node}
     </div>
   );

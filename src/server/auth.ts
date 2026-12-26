@@ -1,6 +1,7 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
 import { connection } from "next/server";
+import { cookieValue, isSpaceId, LOCK_COOKIE } from "@/lib/focus";
 import type { Access } from "@/lib/types";
 import { Unauthorized } from "./errors";
 import { resolveKeys } from "./service/spaces";
@@ -27,15 +28,6 @@ export async function requireOwner(): Promise<Access> {
   return access;
 }
 
-function cookieFromHeader(header: string | null, name: string): string | undefined {
-  if (!header) return undefined;
-  for (const part of header.split(";")) {
-    const i = part.indexOf("=");
-    if (i < 0) continue;
-    if (part.slice(0, i).trim() === name) return decodeURIComponent(part.slice(i + 1).trim());
-  }
-  return undefined;
-}
 
 /** `X-Actor` header (trimmed, max 100 chars), default "chat". */
 export function actorFromHeaders(headers: Headers, fallback = "chat"): string {
@@ -70,13 +62,20 @@ export async function getAgentAccess(
 /**
  * Access for /api/v1/*: the owner cookie gives `spaces: 'all'` (actor "owner"); otherwise the agent
  * token + Space keys as in getAgentAccess.
+ *
+ * While "Hide other Spaces" is on (the lock cookie, see src/lib/focus.ts), the owner cookie reaches
+ * only the locked Space, so the browser cannot fetch another Space's rows here either. Agents are
+ * not affected: they never send the cookie.
  */
 export async function getApiAccess(
   req: Request,
   opts: { spaceKeys?: string | string[]; actor?: string } = {},
 ): Promise<Access> {
   authEnv("SESSION_SECRET");
-  const session = cookieFromHeader(req.headers.get("cookie"), SESSION_COOKIE);
-  if (verifySessionToken(session)) return OWNER_ACCESS;
+  const cookie = req.headers.get("cookie");
+  if (verifySessionToken(cookieValue(cookie, SESSION_COOKIE))) {
+    const lock = cookieValue(cookie, LOCK_COOKIE);
+    return isSpaceId(lock) ? { actor: "owner", spaces: [lock], owner: true } : OWNER_ACCESS;
+  }
   return getAgentAccess(req, opts);
 }

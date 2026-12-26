@@ -55,14 +55,19 @@ export function ActivityTimeline({
   initial,
   nextBefore: initialNext,
   spaces,
+  choices,
   actors,
   spaceId,
   actor,
 }: {
   initial: Activity[];
   nextBefore: number | null;
+  /** Names for the rows (archived Spaces too). Only the focused Space while one is focused. */
   spaces: SpaceRef[];
+  /** Spaces the filter offers. Choosing one focuses it; the filter is not shown while a Space is focused. */
+  choices: SpaceRef[];
   actors: string[];
+  /** The focused Space. */
   spaceId?: string;
   actor?: string;
 }) {
@@ -105,14 +110,16 @@ export function ActivityTimeline({
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2">
-        <Select
-          aria-label="Space"
-          value={spaceId ?? ""}
-          onChange={(e) => setFilter({ space: e.target.value || null })}
-          placeholder="All Spaces"
-          options={spaces.map((s) => ({ value: s.id, label: s.name }))}
-          className="w-48"
-        />
+        {!spaceId && choices.length > 1 && (
+          <Select
+            aria-label="Space"
+            value=""
+            onChange={(e) => setFilter({ space: e.target.value || null })}
+            placeholder="All Spaces"
+            options={choices.map((s) => ({ value: s.id, label: s.name }))}
+            className="w-48"
+          />
+        )}
         <Select
           aria-label="Actor"
           value={actor ?? ""}
@@ -127,7 +134,7 @@ export function ActivityTimeline({
         <EmptyState
           icon={<ActivityIcon />}
           title="No activity here yet"
-          description="Every change made in the app or by a connected chat shows up here. Try another Space or actor."
+          description="Every change made in the app or by a connected chat shows up here. Try another actor."
         />
       ) : (
         <div className="flex flex-col gap-5">

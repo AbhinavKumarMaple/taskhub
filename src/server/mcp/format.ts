@@ -258,7 +258,7 @@ const sizeText = (bytes: number) =>
 export function canvasLine(c: CanvasSummary): string {
   const description = oneLine(c.description);
   return [
-    `${c.ref} "${oneLine(c.title).replaceAll('"', "'")}" (${c.space.name}) ${plural(c.frameCount, "frame")}, ${plural(c.elementCount, "element")}, ` +
+    `${c.ref} "${oneLine(c.title).replaceAll('"', "'")}" (${c.space.name}${c.folder ? `, folder "${oneLine(c.folder).replaceAll('"', "'")}"` : ""}) ${plural(c.frameCount, "frame")}, ${plural(c.elementCount, "element")}, ` +
       `seq ${c.seq}, changed ${iso(c.updatedAt)} by ${c.updatedBy}${c.archivedAt ? ", archived" : ""}.`,
     c.frames ? `frames: ${c.frames.join(", ") || "none"}.` : "",
     cut(description, LIST_DESCRIPTION_MAX),
