@@ -1,6 +1,6 @@
 "use client";
 
-import { CornerDownLeft, FileText, Frame, Loader2, Scale, Search, SquareCheck } from "lucide-react";
+import { CornerDownLeft, FileText, Frame, Loader2, PanelLeft, Scale, Search, SquareCheck } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { searchAction } from "@/app/actions/search";
@@ -9,8 +9,10 @@ import { SpaceDot, StatusChip, TypeChip } from "@/components/ui/chip";
 import { Kbd } from "@/components/ui/misc";
 import { cn } from "@/lib/cn";
 import { canvasHref, decisionHref, documentHref, href, NAV_ITEMS, taskHref } from "@/lib/nav";
+import { SIDEBAR_SHORTCUT_LABEL, sidebarToggleLabel } from "@/lib/sidebar-state";
 import type { DecisionStatus, SearchResult, SpaceColor } from "@/lib/types";
 import { DecisionStatusChip } from "@/components/content/shared";
+import { sidebarIsDocked, toggleSidebar, useSidebarCollapsed } from "./sidebar-collapse";
 
 const OPEN_EVENT = "taskhub:palette";
 
@@ -21,6 +23,7 @@ export function openPalette(query?: string) {
 
 type Row =
   | { kind: "nav"; id: string; label: string; href: string }
+  | { kind: "action"; id: string; label: string; shortcut?: string; run: () => void }
   | { kind: "result"; id: string; result: SearchResult; href: string };
 
 const KIND_ICON = { task: SquareCheck, document: FileText, decision: Scale, canvas: Frame } as const;
@@ -41,6 +44,7 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
   const dialogRef = useNativeDialog(open, close);
   const scope = allSpaces ? undefined : spaceId;
   const scopeName = spaces.find((s) => s.id === spaceId)?.name;
+  const sidebarCollapsed = useSidebarCollapsed();
 
   // ⌘K / Ctrl+K and the open event
   useEffect(() => {
@@ -99,14 +103,22 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
     result: r,
     href: KIND_HREF[r.kind](r.ref, spaceId),
   }));
-  const rows = ql ? [...resultRows, ...navRows.slice(0, 4)] : navRows;
+  // Actions: the sidebar toggle, offered only where the sidebar is docked (the drawer has one form).
+  const sidebarLabel = sidebarToggleLabel(sidebarCollapsed);
+  const actionRows: Row[] =
+    open && sidebarIsDocked() && (!ql || sidebarLabel.toLowerCase().includes(ql))
+      ? [{ kind: "action", id: "action-sidebar", label: sidebarLabel, shortcut: SIDEBAR_SHORTCUT_LABEL, run: toggleSidebar }]
+      : [];
+  const rows = ql ? [...resultRows, ...actionRows, ...navRows.slice(0, 4)] : [...navRows, ...actionRows];
   const safeActive = Math.min(active, Math.max(rows.length - 1, 0));
 
   const go = (row: Row | undefined) => {
     if (!row) return;
     close();
     setQ("");
-    router.push(row.href);
+    // After the dialog has closed and given the focus back, so the action sees where the focus really is.
+    if (row.kind === "action") setTimeout(row.run, 0);
+    else router.push(row.href);
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -190,6 +202,14 @@ export function CommandPalette({ spaceId, spaces }: { spaceId?: string; spaces: 
                   <div key={row.id} {...common}>
                     <CornerDownLeft className="size-3.5 text-fg-subtle" aria-hidden />
                     <span className="flex-1 text-fg-muted">{row.label}</span>
+                  </div>
+                );
+              if (row.kind === "action")
+                return (
+                  <div key={row.id} {...common}>
+                    <PanelLeft className="size-3.5 text-fg-subtle" aria-hidden />
+                    <span className="flex-1 text-fg-muted">{row.label}</span>
+                    {row.shortcut && <Kbd>{row.shortcut}</Kbd>}
                   </div>
                 );
               const r = row.result;

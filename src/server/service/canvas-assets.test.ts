@@ -357,7 +357,9 @@ describe("addCanvasAsset", () => {
 });
 
 describe("storeAssetTx", () => {
-  const now = new Date("2026-12-24T10:00:00Z");
+  // The real time, not a fixed date: once a fixed date is a day old, these rows are orphans that a full
+  // store clears away, and the storage tests further down then find room they should not.
+  const now = new Date();
 
   it("falls back to the stored row when the insert meets a conflict [176]", async () => {
     const { space } = await makeCanvas();
@@ -383,7 +385,7 @@ describe("storeAssetTx", () => {
     expect(second).toEqual({ id: first.id, reused: true });
     const row = await assetRow(first.id);
     expect(row.createdBy).toBe("owner");
-    expect(row.touchedAt.toISOString()).toBe("2026-12-24T11:00:00.000Z");
+    expect(row.touchedAt.toISOString()).toBe(new Date(now.getTime() + HOUR).toISOString());
   });
 
   it("stamps a new row with the caller's time, actor and share link, and a reused row keeps its own", async () => {

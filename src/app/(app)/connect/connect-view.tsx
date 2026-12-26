@@ -1,11 +1,13 @@
 "use client";
 
 import { Eye, EyeOff } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { IconButton } from "@/components/ui/button";
 import { CopyButton } from "@/components/ui/copy-button";
 import { Field, Select } from "@/components/ui/input";
 import { maskSecret } from "@/lib/format";
+import { envExports, keychainCommands } from "@/lib/shell-env";
 
 type SpaceOption = { id: string; name: string; key: string };
 
@@ -101,15 +103,17 @@ export function ConnectView({ origin, token, spaces }: { origin: string; token: 
   return (
     <div className="space-y-4">
       <Section
-        title="Give this to any chat"
-        description="Paste it into a chat that can run curl. It reads the guide at /api/v1 and tracks its work from there; no setup on the chat's side."
-      >
-        <CodeBlock label="Message for the chat" shown={chatBrief(shownToken, shownKey)} copy={chatBrief(token, space?.key ?? "")} />
-      </Section>
-
-      <Section
         title="Credentials"
-        description="Every chat uses the same agent token. What a chat can see is decided by the Space keys it passes."
+        description={
+          <>
+            Every chat uses the same agent token. What a chat can see is decided by the Space keys it passes. Every
+            project is a Space with its own key; create or regenerate keys on the{" "}
+            <Link href="/spaces" className="font-medium text-accent hover:underline">
+              Spaces page
+            </Link>
+            .
+          </>
+        }
       >
         <div className="grid gap-3 md:grid-cols-2">
           <Field label="Agent token" hint="Set as AGENT_TOKEN in the environment.">
@@ -131,7 +135,7 @@ export function ConnectView({ origin, token, spaces }: { origin: string; token: 
           </Field>
           <Field
             label="Fill in a Space key"
-            hint={space ? `Commands below open "${space.name}" for the chat.` : "Optional. Without one, the chat passes space_key on each call."}
+            hint={space ? `Everything below is filled in for "${space.name}".` : "Optional. Without one, the chat passes space_key on each call."}
             htmlFor="connect-space"
           >
             <Select
@@ -143,6 +147,34 @@ export function ConnectView({ origin, token, spaces }: { origin: string; token: 
             />
           </Field>
         </div>
+      </Section>
+
+      <Section
+        title="Give this to any chat"
+        description="Paste it into a chat that can run curl. It reads the guide at /api/v1 and tracks its work from there; no setup on the chat's side."
+      >
+        <CodeBlock label="Message for the chat" shown={chatBrief(shownToken, shownKey)} copy={chatBrief(token, space?.key ?? "")} />
+      </Section>
+
+      <Section
+        title="Environment for the skill and th"
+        description={
+          <>
+            The Taskhub skill&apos;s <code className="font-mono">th</code> script reads these two variables. Pick a Space
+            above to get the pair for that project.
+          </>
+        }
+      >
+        <CodeBlock
+          label="Shell environment"
+          shown={envExports(shownToken, shownKey)}
+          copy={envExports(token, space?.key ?? "")}
+        />
+        <CodeBlock
+          label="macOS Keychain (th reads these)"
+          shown={keychainCommands(shownToken, space && { name: space.name, key: shownKey })}
+          copy={keychainCommands(token, space)}
+        />
       </Section>
 
       <Section

@@ -3,7 +3,7 @@ import { Skeleton } from "@/components/ui/misc";
 export function SidebarSkeleton() {
   return (
     <div className="flex flex-col gap-2 p-3">
-      <Skeleton className="h-7 w-28" />
+      <Skeleton className="h-7 w-28 max-w-full" />
       <Skeleton className="mt-2 h-8" />
       <div className="mt-3 flex flex-col gap-1.5">
         {Array.from({ length: 12 }, (_, i) => (

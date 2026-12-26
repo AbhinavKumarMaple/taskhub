@@ -1,6 +1,6 @@
 "use client";
 
-import { X } from "lucide-react";
+import { PanelRightClose, X } from "lucide-react";
 import type { ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
@@ -11,21 +11,32 @@ import { cn } from "@/lib/cn";
  * closes it, and the page then returns focus to the canvas.
  */
 export function SidePanel({
+  id,
   label,
   side,
   drawer,
   onClose,
+  onCollapse,
   children,
 }: {
+  /** For the `aria-controls` of the top bar's toggle. */
+  id?: string;
   label: string;
   side: "left" | "right";
   /** Below 768 px: fixed to the bottom at half the height, as the outline is. */
   drawer?: boolean;
   onClose: () => void;
+  /**
+   * When given, the header's button collapses the panel for good instead of closing it for now.
+   * Escape still calls `onClose`.
+   */
+  onCollapse?: () => void;
   children: ReactNode;
 }) {
+  const name = `${onCollapse ? "Collapse" : "Close"} ${label.toLowerCase()}`;
   return (
     <aside
+      id={id}
       aria-label={label}
       data-cv-region=""
       onKeyDown={(e) => {
@@ -47,11 +58,12 @@ export function SidePanel({
         <div className="min-w-0 flex-1 truncate text-[13px] font-semibold">{label}</div>
         <button
           type="button"
-          onClick={onClose}
-          aria-label={`Close ${label.toLowerCase()}`}
+          onClick={onCollapse ?? onClose}
+          aria-label={name}
+          title={name}
           className="inline-flex size-7 items-center justify-center rounded-md text-fg-subtle hover:bg-surface-2 hover:text-fg pointer-coarse:size-10"
         >
-          <X className="size-4" aria-hidden />
+          {onCollapse ? <PanelRightClose className="size-4" aria-hidden /> : <X className="size-4" aria-hidden />}
         </button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col">{children}</div>

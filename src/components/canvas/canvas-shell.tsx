@@ -17,6 +17,7 @@ import {
   Moon,
   MoreHorizontal,
   MousePointer2,
+  PanelRight,
   Pencil,
   Redo2,
   RotateCcw,
@@ -39,7 +40,7 @@ import { Button, buttonClass } from "@/components/ui/button";
 import { Chip, SpaceChip } from "@/components/ui/chip";
 import { Dialog } from "@/components/ui/dialog";
 import { DropdownMenu, type MenuItem } from "@/components/ui/dropdown-menu";
-import { Kbd } from "@/components/ui/misc";
+import { Kbd, Tooltip } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import { canvasHref, href } from "@/lib/nav";
@@ -48,6 +49,7 @@ import type { CanvasHead, CanvasPageMode } from "./canvas-static";
 import { arrivalText, byChat, CanvasView, hashTarget, useCanvasView, useSeqPolling, type Arrival, type ViewApi } from "./canvas-view";
 import { GuestNameButton, GuestNameDialog, useGuestName } from "./guest-name";
 import { OutlinePanel, type OutlineEditing } from "./outline-panel";
+import { INSPECTOR_PREF_KEY, inspectorIsCollapsed, inspectorShows, OUTLINE_PREF_KEY, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref } from "./panel-logic";
 import { ShareDialog, type LinkCounts } from "./share-dialog";
 import { SidePanel } from "./side-panel";
 import { transportFor, type CanvasTransport, type ShareState, type TransportSpec } from "./transport";
@@ -100,6 +102,8 @@ const TEN_MINUTES = 600;
 const PANEL_WIDTH = 280;
 /** How long the inspector waits for the second click of a double click on what it would cover. */
 const DOUBLE_CLICK_MS = 500;
+const outlineId = "cv-outline";
+const inspectorId = "cv-inspector";
 /** How long leaving the editor waits for a save that is on its way. */
 const SAVE_WAIT_MS = 2500;
 
@@ -135,6 +139,47 @@ function useStored(key: string, fallback: string): [string, (value: string) => v
       // Not remembered, and that is all.
     }
     for (const l of storeListeners) l();
+  };
+  return [value, set];
+}
+
+/** The panel choices as this page read them, by key: one read per page load, then only this page's own writes. */
+const panelPrefs = new Map<string, string>();
+const panelPrefListeners = new Set<() => void>();
+function subscribePanelPref(listener: () => void) {
+  panelPrefListeners.add(listener);
+  return () => void panelPrefListeners.delete(listener);
+}
+
+/**
+ * A remembered panel choice. Unlike `useStored` it does not follow other tabs: a panel collapsed in
+ * one window must not move the canvas under the pointer in another. A new page load reads it afresh.
+ */
+function usePanelPref(key: string): [string, (value: string) => void] {
+  const value = useSyncExternalStore(
+    subscribePanelPref,
+    () => {
+      let v = panelPrefs.get(key);
+      if (v === undefined) {
+        try {
+          v = localStorage.getItem(key) ?? "";
+        } catch {
+          v = "";
+        }
+        panelPrefs.set(key, v);
+      }
+      return v;
+    },
+    () => "",
+  );
+  const set = (next: string) => {
+    panelPrefs.set(key, next);
+    try {
+      localStorage.setItem(key, next);
+    } catch {
+      // Not remembered, and that is all.
+    }
+    for (const l of panelPrefListeners) l();
   };
   return [value, set];
 }
@@ -260,6 +305,7 @@ const SHORTCUTS: [string, string][] = [
   ["Plus, Minus", "Zoom an open image"],
   ["Escape", "Close an image, a dialog or a panel"],
   ["F6, Shift+F6", "Move between the top bar, the outline and the canvas"],
+  ["Alt+O", "Show or hide the outline"],
   ["Outline: arrow keys, Home, End, letters", "Move through the tree. Enter goes to the element."],
   ["Alt+T", "Go to the newest notification"],
 ];
@@ -333,8 +379,14 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const wide = useMediaQuery("(min-width: 1280px)");
   const beside = useMediaQuery("(min-width: 1024px)");
   const narrow = useMediaQuery("(max-width: 767px)");
-  const [outlineChoice, setOutlineChoice] = useState<boolean | null>(null);
-  const outlineOpen = outlineChoice ?? wide;
+  // Both panels are remembered per browser, for every canvas. The server and the first client render
+  // know neither the width nor what is stored, so both panels start closed and nothing flashes open.
+  const [outlineStored, setOutlineStored] = usePanelPref(OUTLINE_PREF_KEY);
+  const [inspectorStored, setInspectorStored] = usePanelPref(INSPECTOR_PREF_KEY);
+  /** What this page chose for the outline by itself, or by hand below 1024 px: not remembered. */
+  const [outlineSession, setOutlineSession] = useState<boolean | null>(null);
+  const outlineOpen = outlineIsOpen({ session: outlineSession, pref: readPanelPref(outlineStored), wide, beside });
+  const inspectorCollapsed = inspectorIsCollapsed(readPanelPref(inspectorStored), wide);
   const [onlyChanged, setOnlyChanged] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
@@ -457,11 +509,11 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const [inspectorHeld, setInspectorHeld] = useState(false);
   const holdTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   useEffect(() => () => clearTimeout(holdTimer.current), []);
-  const wouldOpen = live !== null && selectedKey !== "" && !gone && (beside ? inspector.closed !== selectedKey : inspector.opened === selectedKey);
+  const wouldOpen = live !== null && !gone && inspectorShows({ selectedKey, beside, collapsed: inspectorCollapsed, ...inspector });
   const inspectorOpen = wouldOpen && !inspectorHeld;
   const holdInspector = (e: React.PointerEvent) => {
     const box = area.current?.getBoundingClientRect();
-    if (!live || !beside || inspectorOpen || !box || e.button !== 0 || e.clientX < box.right - PANEL_WIDTH) return;
+    if (!live || !beside || inspectorCollapsed || inspectorOpen || !box || e.button !== 0 || e.clientX < box.right - PANEL_WIDTH) return;
     if (!(e.target instanceof Element) || e.target.closest(".react-flow__node, .react-flow__edge") === null) return;
     const { controller: held } = live;
     setInspectorHeld(true);
@@ -482,7 +534,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
         const key = controller?.getSnapshot().selected.join("\n") ?? "";
         setInspector({ opened: key, closed: null });
         // Below 1024 px one panel is open at a time.
-        if (!beside) setOutlineChoice(false);
+        if (!beside) setOutlineSession(false);
       },
     };
   });
@@ -555,16 +607,36 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const showChanged = () => {
     api.reveal([...changed]);
     setOnlyChanged(true);
-    setOutlineChoice(true);
+    setOutlineSession(true);
+  };
+  /** The outline shown or hidden by hand: remembered while it sits beside the canvas. */
+  const setOutline = (open: boolean) => {
+    const next = outlineToggled(open, beside);
+    if (next.pref) setOutlineStored(next.pref);
+    setOutlineSession(next.session);
   };
   const closeOutline = () => {
-    setOutlineChoice(false);
+    setOutline(false);
     api.focusCanvas();
+  };
+  const inPanel = (id: string) => document.getElementById(id)?.contains(document.activeElement) === true;
+  /** The toggle and Alt+O. Focus goes to the canvas only when it would be lost with the panel. */
+  const toggleOutline = () => {
+    if (!outlineOpen) setOutline(true);
+    else if (inPanel(outlineId)) closeOutline();
+    else setOutline(false);
+  };
+  /** The inspector's toggle, its Collapse button and Alt+I. Collapsed, it does not open on selection. */
+  const setInspectorCollapsed = (collapsed: boolean) => {
+    setInspectorStored(collapsed ? "closed" : "open");
+    if (collapsed && inPanel(inspectorId)) live?.controller.focusCanvas();
+    setInspector({ opened: null, closed: null });
+    say(collapsed ? "Inspector collapsed" : selectedKey === "" ? "Inspector on. It opens when you select something." : "Inspector on");
   };
   const activate = (id: string) => {
     // In the editor Enter selects the element and shows it, and focus stays in the tree (8.9).
     if (!(live ? live.controller.showElement(id) : api.focusElement(id))) toast.toast("That element is no longer on this canvas.");
-    else if (narrow) setOutlineChoice(false);
+    else if (narrow) setOutlineSession(false);
   };
   const outlineEditing: OutlineEditing | undefined = live
     ? {
@@ -588,6 +660,24 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   }, [view.store, view.snapshot, toast]);
 
   const shell = useRef<HTMLDivElement>(null);
+  const showInspectorToggle = wantsEditor && beside && !gone && !editor.failed;
+  // Alt+O and Alt+I, from wherever the focus is, except where the key types a character.
+  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false });
+  useEffect(() => {
+    panelKeys.current = { outline: toggleOutline, inspector: () => setInspectorCollapsed(!inspectorCollapsed), hasInspector: showInspectorToggle };
+  });
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const panel = panelShortcut(e);
+      if (!panel || e.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+      if (panel === "inspector" && !panelKeys.current.hasInspector) return;
+      e.preventDefault();
+      panelKeys.current[panel]();
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, []);
   // F6 and Shift+F6 move between the regions (10.2), from wherever the focus is on the page: after a
   // load it is on nothing, and a key pressed then never passes through the canvas.
   useEffect(() => {
@@ -616,7 +706,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const menu: MenuItem[] = [
     ...(narrow
       ? ([
-          { label: outlineOpen ? "Hide outline" : "Outline", icon: <ListTree />, onSelect: () => setOutlineChoice(!outlineOpen) },
+          { label: outlineOpen ? "Hide outline" : "Outline", icon: <ListTree />, onSelect: toggleOutline },
           { label: "Versions", icon: <History />, onSelect: () => setVersionsOpen(true) },
           { label: shareLabel, icon: <Share2 />, onSelect: () => setShareOpen(true) },
           ...(mayEdit && roomy ? [{ label: readMode === "read" ? "Edit" : "Read", icon: <Pencil />, onSelect: () => void chooseMode(readMode === "read" ? "edit" : "read") }] : []),
@@ -743,15 +833,40 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           </div>
         )}
         {!gone && (
-          <button
-            type="button"
-            aria-pressed={outlineOpen}
-            onClick={() => (outlineOpen ? closeOutline() : setOutlineChoice(true))}
-            className={barButton(outlineOpen, owner ? "max-md:hidden" : undefined)}
+          <Tooltip side="bottom" className={cn("shrink-0", owner && "max-md:hidden")} content={`${outlineOpen ? "Hide" : "Show"} the outline (Alt+O)`}>
+            <button
+              type="button"
+              aria-pressed={outlineOpen}
+              aria-expanded={outlineOpen}
+              aria-controls={outlineOpen ? outlineId : undefined}
+              aria-keyshortcuts="Alt+O"
+              onClick={() => (outlineOpen ? closeOutline() : setOutline(true))}
+              className={barButton(outlineOpen)}
+            >
+              <ListTree className="size-4" aria-hidden />
+              <span className="@max-5xl:sr-only">Outline</span>
+            </button>
+          </Tooltip>
+        )}
+        {showInspectorToggle && (
+          <Tooltip
+            side="bottom"
+            className="shrink-0"
+            content={inspectorCollapsed ? "Open the inspector on selection (Alt+I)" : "Collapse the inspector (Alt+I)"}
           >
-            <ListTree className="size-4" aria-hidden />
-            <span className="@max-5xl:sr-only">Outline</span>
-          </button>
+            <button
+              type="button"
+              aria-pressed={!inspectorCollapsed}
+              aria-expanded={inspectorOpen}
+              aria-controls={inspectorOpen ? inspectorId : undefined}
+              aria-keyshortcuts="Alt+I"
+              onClick={() => setInspectorCollapsed(!inspectorCollapsed)}
+              className={barButton(!inspectorCollapsed)}
+            >
+              <PanelRight className="size-4" aria-hidden />
+              <span className="@max-5xl:sr-only">Inspector</span>
+            </button>
+          </Tooltip>
         )}
         {owner && (
           <>
@@ -831,7 +946,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
       <div className="relative flex min-h-0 flex-1">
         {wantsEditor && !gone && !editor.failed && (controller && editor.module ? <editor.module.ToolRail controller={controller} /> : <ToolRailPlaceholder />)}
         {outlineOpen && !gone && (
-          <SidePanel label="Outline" side="left" drawer onClose={closeOutline}>
+          <SidePanel id={outlineId} label="Outline" side="left" drawer onClose={closeOutline}>
             <OutlinePanel
               rows={rows}
               changed={changed}
@@ -899,12 +1014,15 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
         </div>
         {live && editor.module && inspectorOpen && (
           <SidePanel
+            id={inspectorId}
             label="Inspector"
             side="right"
             onClose={() => {
               setInspector({ opened: null, closed: selectedKey });
               live.controller.focusCanvas();
             }}
+            // Beside the canvas the button collapses it for every selection. Opened by hand, it closes as before.
+            onCollapse={beside && !inspectorCollapsed ? () => setInspectorCollapsed(true) : undefined}
           >
             <editor.module.Inspector controller={live.controller} assetBase={assetBase} />
           </SidePanel>

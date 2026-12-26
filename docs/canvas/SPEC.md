@@ -1674,12 +1674,12 @@ The page is full bleed, using the `-m-6` pattern. The server component calls `re
 
 Layout:
 
-- Top bar, 48 px. Left to right: back link to the list, the title, the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`.
+- Top bar, 48 px. Left to right: back link to the list, the title, the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`.
 - The Share button shows the number of active links and reads "Shared, can edit" when one of them is an edit link. Its accessible name is "Share, 2 active links, 1 can edit". The owner can see at a glance that the canvas is public.
 - Tool rail on the left, 44 px wide, editor only.
 - The canvas fills the rest. It has a dotted background made from `--border`.
 - Outline panel, 280 px, on the left of the canvas when open. Closed by default below 1280 px.
-- Inspector, 280 px, on the right, shown while something is selected.
+- Inspector, 280 px, on the right, shown while something is selected, unless it is collapsed. Collapsed by default below 1280 px.
 - A frame's title bar shows its title, its task chip, and at its right end the date the frame was created, from `createdAt`. Read across the frames, the dates are the track of change of 1.3.
 
 Panels are never modal. `src/components/canvas/side-panel.tsx` is a non-modal `<aside aria-label>` with a Close button, no backdrop and no focus trap. The existing `Sheet` is a native modal dialog that makes the page behind it inert, so a panel in it could not select or show elements.
@@ -1688,6 +1688,16 @@ Panels are never modal. `src/components/canvas/side-panel.tsx` is a non-modal `<
 - Below 1024 px they float over the canvas edge at 280 px, outline left and inspector right, and only one is open at a time. Selecting an element does not open the inspector there. A selection toolbar shows above the selection with Edit text, Colour, Details (opens the inspector), More (the context menu) and Delete.
 - Below 768 px the outline is a non-modal drawer fixed to the bottom, half the height, with a Close button.
 - Escape closes an open panel and returns focus to the canvas.
+
+Collapsing the panels. Both panels can be put away, and the browser remembers it.
+
+- The Outline button and the Inspector button in the top bar are toggles with `aria-pressed`, `aria-expanded` and a tooltip that names the shortcut. Alt+O toggles the outline and Alt+I the inspector, from anywhere on the page except a text field or an open dialog. Cmd/Ctrl+B belongs to the app's main sidebar.
+- The outline's state is kept in `localStorage` under `canvas.outline` and the inspector's under `canvas.inspector`, as `open` or `closed`. One value per browser, for every canvas and share link. With nothing stored, the outline is open and the inspector opens on selection from 1280 px, and both are collapsed below. A page reads the two values once, when it loads, and then follows only its own toggles: collapsing a panel in one tab does not move the canvas in another tab that is already open.
+- The server and the first client render know neither the width nor the stored value, so both panels render closed first. A closed panel never flashes open on load.
+- The outline's toggle, its Close button, Escape and Alt+O store the choice while the panel sits beside the canvas. Below 1024 px a choice holds for that page only, and the outline starts closed there whatever is stored. What the page opens or closes by itself is not stored either: the "changes since your last visit" chip opening the outline, Details closing it below 1024 px, Enter on a row closing the drawer below 768 px.
+- A collapsed inspector does not open on selection, so selecting an element does not move the canvas. Its top bar button and Alt+I bring it back, and it then opens for the current selection. With nothing selected the change is announced: "Inspector on. It opens when you select something."
+- Beside the canvas, the inspector's header button is "Collapse inspector" and does the same as the top bar button. Escape in the inspector still closes it for the current selection only.
+- Collapsed, the inspector still opens when it is asked for by name: Details in the selection toolbar, and a double click or Enter on a chart. It shows for that selection and its header button is Close. The stored choice does not change.
 - `Sheet` stays for the Versions panel. `Dialog` stays for Share, the lightbox, the compare dialog, the chart dialog and the shortcuts list.
 
 How the page comes up:
@@ -1881,6 +1891,8 @@ Keyboard map, when focus is on the canvas and not in a text field:
 | Cmd/Ctrl+Shift+L | Lock or unlock, owner only |
 | Shift+F10, the menu key | Context menu |
 | Alt+T | Move focus to the newest toast |
+| Alt+O | Show or hide the outline panel. Also works in Read mode and on a share page. |
+| Alt+I | Collapse the inspector, or let it open on selection again, see 8.3 |
 
 The editor never handles Cmd/Ctrl with 0, 1, plus or minus. Those are the browser's zoom and tab keys, and people who rely on browser zoom must keep them.
 
@@ -1888,7 +1900,7 @@ Keys and React Flow. Read in the 13.1.0 source, to be confirmed by the spike: th
 
 ### 8.7 Inspector
 
-The inspector shows the fields of the selection. A change saves 300 ms after the last keystroke, or on blur.
+The inspector shows the fields of the selection. A change saves 300 ms after the last keystroke, or on blur. It can be collapsed, see 8.3.
 
 - Always: X, Y, W, H as number fields. This is the keyboard way to place and size precisely.
 - Always: Frame, Layer (Bring to front, Send to back), Lock (owner only), Delete.
