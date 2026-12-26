@@ -161,7 +161,12 @@ export type EditorHost = {
   say(text: string): void;
   /** Opens the inspector where it does not open by itself. */
   showInspector(): void;
+  /** Opens the page's Export dialog on the selection or on one frame (8.19). */
+  exportRequest(ask: ExportAsk): void;
 };
+
+/** What the context menu asks the Export dialog to start with. */
+export type ExportAsk = { scope: "selection" } | { scope: "frame"; frame: string };
 
 /** What the editor needs from React Flow's own state. */
 export type FlowStore = {
@@ -1214,9 +1219,9 @@ export class EditorController implements ViewApi {
     if (v) this.setView({ x: v.x - dx, y: v.y - dy, zoom: v.zoom }, false);
   }
 
-  /** A point of the screen in canvas coordinates. */
-  canvasPoint(client: Point): Point {
-    return this.rf?.screenToFlowPosition(client) ?? client;
+  /** A point of the screen in canvas coordinates: on the grid when snapping is on, or with `exact` just where it is. */
+  canvasPoint(client: Point, exact = false): Point {
+    return this.rf?.screenToFlowPosition(client, exact ? { snapToGrid: false } : undefined) ?? client;
   }
 
   private viewCentre(): Point {
@@ -1660,6 +1665,7 @@ export class EditorController implements ViewApi {
     this.set({ several, menu: null });
   };
   showInspector = () => this.host.showInspector();
+  requestExport = (ask: ExportAsk) => this.host.exportRequest(ask);
   announce = (text: string) => this.host.say(text);
   backToContent = () => this.fitAll();
 

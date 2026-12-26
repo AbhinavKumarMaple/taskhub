@@ -3,6 +3,7 @@
  * Everything a chat needs to track work over plain HTTP: auth, Spaces, the tracking rules
  * written as curl calls, and the endpoint reference. Contains no secrets.
  */
+import { SKILL_VERSION } from "./skill/version";
 
 export function buildCurlGuide(base: string): string {
   const api = `${base.replace(/\/$/, "")}/api/v1`;
@@ -15,6 +16,9 @@ Responses are JSON, except this guide and \`/board.md\` (markdown) and a canvas 
 once, then follow the rules below.
 Refs like \`T-12\` in the examples are placeholders: refs are global across all Spaces, so always read the real ref
 from the response of the call that created the item.
+
+Skill version: ${SKILL_VERSION}, install or update: GET /api/v1/skill (\`curl -s ${api}/skill\`). The skill is this
+guide's rules as a SKILL.md file plus \`th\`, a script that makes these calls for you. Without it, use curl as shown here.
 
 ## 1. Credentials
 
@@ -215,6 +219,7 @@ Other
 - \`GET|POST /milestones\`, \`/documents\`, \`/decisions\`; \`GET|PATCH|DELETE /{kind}/{ref}\`; \`POST /{kind}/{ref}/archive|restore\`
   (document \`{title, body}\`; decision \`{title, status, context, decision, consequences}\`; milestone \`{title, due_date}\`)
 - \`GET /search?q=\` · \`GET /statistics\` · \`GET /activity\` · \`GET /board.md\` (the board as markdown) · \`GET /settings\`
+- \`GET /skill\` (install steps, plain text) · \`GET /skill/SKILL.md\` · \`GET /skill/th\` (the script). No token needed.
 
 Quick look at the board: \`curl -s "${api}/board.md?type=feature" ${H}\`
 `;

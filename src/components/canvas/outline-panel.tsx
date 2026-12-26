@@ -1,6 +1,6 @@
 "use client";
 
-import { BarChart3, Check, ChevronRight, Columns2, Frame, Image as ImageIcon, Layers, Lock, MoreHorizontal, Search, Shapes, Spline, StickyNote } from "lucide-react";
+import { BarChart3, Check, ChevronRight, Columns2, Download, Frame, Image as ImageIcon, Layers, Lock, MoreHorizontal, Search, Shapes, Spline, StickyNote } from "lucide-react";
 import { useRef, useState, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
@@ -70,6 +70,7 @@ export function OutlinePanel({
   onReveal,
   header,
   editing,
+  onExportFrame,
 }: {
   rows: readonly CanvasRow[];
   changed: ReadonlySet<string>;
@@ -84,6 +85,12 @@ export function OutlinePanel({
   /** Rows above the tree: the editor's "Put back" rows. */
   header?: ReactNode;
   editing?: OutlineEditing;
+  /**
+   * Without the editor a frame's row has one action, "Export frame" (8.19): a button on the row for
+   * pointer and touch, and Shift+F10 or the menu key from the keyboard. With the editor the row's
+   * menu holds it.
+   */
+  onExportFrame?: (id: string) => void;
 }) {
   const [filter, setFilter] = useState("");
   /** Groups the person opened or closed. The others follow the default. */
@@ -145,6 +152,8 @@ export function OutlinePanel({
     } else if (editing && menuKey) {
       const rect = (e.target as HTMLElement).getBoundingClientRect();
       if (row.row) editing.onMenu(row.row.id, { x: rect.left + 24, y: rect.bottom });
+    } else if (!editing && onExportFrame && menuKey) {
+      if (row.row?.kind === "frame") onExportFrame(row.row.id);
     } else if (e.key === "ArrowDown") focusRow(i + 1);
     else if (e.key === "ArrowUp") focusRow(i - 1);
     else if (e.key === "Home") focusRow(0);
@@ -300,6 +309,20 @@ export function OutlinePanel({
                 </>
               )}
               {r.level === 1 && <span className="shrink-0 text-xs font-normal text-fg-subtle tabular-nums">{r.count}</span>}
+              {!editing && onExportFrame && r.row?.kind === "frame" && (
+                <span
+                  aria-hidden
+                  tabIndex={-1}
+                  title="Export frame…"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onExportFrame(r.row!.id);
+                  }}
+                  className="inline-flex size-5 shrink-0 items-center justify-center rounded text-fg-subtle opacity-0 group-hover/row:opacity-100 hover:bg-surface-3 hover:text-fg pointer-coarse:size-8 pointer-coarse:opacity-100"
+                >
+                  <Download className="size-3.5" />
+                </span>
+              )}
               {editing && r.row && (
                 <span
                   aria-hidden

@@ -9,9 +9,9 @@ const ARROW_HALF = 4.5;
 export const CONNECTOR_LABEL_MAX_W = 240;
 
 /** A label never gets narrower than this, so its first word stays readable. */
-const CONNECTOR_LABEL_MIN_W = 56;
+export const CONNECTOR_LABEL_MIN_W = 56;
 /** Space kept between a label and the two elements its line joins. */
-const LABEL_GAP = 12;
+export const LABEL_GAP = 12;
 
 type Port = { pair: string; which: "from" | "to"; connector: string; across: number };
 
@@ -80,7 +80,7 @@ export function layoutConnectors(
   return out;
 }
 
-const pointsOf = (path: string): Point[] =>
+export const pointsOf = (path: string): Point[] =>
   [...path.matchAll(/(-?\d+(?:\.\d+)?),(-?\d+(?:\.\d+)?)/g)].map((m) => ({ x: Number(m[1]), y: Number(m[2]) }));
 
 const LABEL_CHAR = 6.5;
@@ -107,7 +107,7 @@ function clearOf(g: ConnectorGeometry, label: string, others: readonly Box[]): C
 }
 
 /** A triangle with its tip on `tip`, pointing away from the nearest earlier point that differs. */
-function arrowHead(tip: Point, before: Point[]): string | null {
+export function arrowHead(tip: Point, before: Point[]): string | null {
   const from = before.find((p) => Math.hypot(tip.x - p.x, tip.y - p.y) > 0.5);
   if (!from) return null;
   const length = Math.hypot(tip.x - from.x, tip.y - from.y);

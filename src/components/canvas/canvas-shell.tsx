@@ -5,6 +5,7 @@ import {
   ArrowLeft,
   BarChart3,
   Columns2,
+  Download,
   Frame,
   Hand,
   History,
@@ -43,10 +44,13 @@ import { DropdownMenu, type MenuItem } from "@/components/ui/dropdown-menu";
 import { Kbd, Tooltip } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
+import type { Box, Point } from "@/lib/canvas/geometry";
 import { canvasHref, href } from "@/lib/nav";
 import type { SpaceRef } from "@/lib/types";
 import type { CanvasHead, CanvasPageMode } from "./canvas-static";
 import { arrivalText, byChat, CanvasView, hashTarget, useCanvasView, useSeqPolling, type Arrival, type ViewApi } from "./canvas-view";
+import { AreaPicker } from "./export/area-picker";
+import { DEFAULT_EXPORT_PREFS, ExportDialog, type ExportPreset, type ExportPrefs } from "./export/export-dialog";
 import { GuestNameButton, GuestNameDialog, useGuestName } from "./guest-name";
 import { OutlinePanel, type OutlineEditing } from "./outline-panel";
 import { INSPECTOR_PREF_KEY, inspectorIsCollapsed, inspectorShows, OUTLINE_PREF_KEY, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref } from "./panel-logic";
@@ -307,6 +311,8 @@ const SHORTCUTS: [string, string][] = [
   ["F6, Shift+F6", "Move between the top bar, the outline and the canvas"],
   ["Alt+O", "Show or hide the outline"],
   ["Outline: arrow keys, Home, End, letters", "Move through the tree. Enter goes to the element."],
+  ["Outline: Shift+F10 on a frame", "Export that frame"],
+  ["Cmd+Shift+E, Ctrl+Shift+E", "Export the whole canvas, a frame or an area"],
   ["Alt+T", "Go to the newest notification"],
 ];
 
@@ -423,7 +429,12 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   // A link that ended is not loaded into an editor any more. An editor that is open stays, to say what was lost with the link.
   const wantsEditor = mayEdit && roomy === true && readMode !== "read" && (!linkDead || editor.controller !== null);
   /** What the editor calls back into, as the page has it now. */
-  const host = useRef<{ toast: typeof toast.toast; say: (text: string) => void; showInspector: () => void }>({ toast: () => {}, say: () => {}, showInspector: () => {} });
+  const host = useRef<{ toast: typeof toast.toast; say: (text: string) => void; showInspector: () => void; exportRequest: (preset: ExportPreset) => void }>({
+    toast: () => {},
+    say: () => {},
+    showInspector: () => {},
+    exportRequest: () => {},
+  });
   const viewStore = view.store;
   useEffect(() => {
     if (!wantsEditor || editor.controller || editor.failed) return;
@@ -436,7 +447,12 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           mode,
           viewKey,
           source: canvas.ref ?? viewKey,
-          host: { toast: (t) => host.current.toast(t), say: (t) => host.current.say(t), showInspector: () => host.current.showInspector() },
+          host: {
+            toast: (t) => host.current.toast(t),
+            say: (t) => host.current.say(t),
+            showInspector: () => host.current.showInspector(),
+            exportRequest: (ask) => host.current.exportRequest(ask),
+          },
           changed: () => viewStore.getSnapshot().changed,
         });
         setEditor((e) => ({ ...e, module, controller }));
@@ -526,6 +542,48 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
     clearTimeout(holdTimer.current);
     holdTimer.current = setTimeout(release, DOUBLE_CLICK_MS);
   };
+
+  // ── Export (8.19) ──
+  /** The Export dialog, with what it opened on. `n` makes each opening a new dialog. */
+  const [exporting, setExporting] = useState<{ preset: ExportPreset; view: Box | null; n: number } | null>(null);
+  const [exportPrefs, setExportPrefs] = useState<ExportPrefs>(DEFAULT_EXPORT_PREFS);
+  /** True while the pointer drags the area to export over the canvas. */
+  const [pickingArea, setPickingArea] = useState(false);
+  /** What had the focus when the dialog was asked for: where focus goes back to after the area was dragged. */
+  const exportOpener = useRef<HTMLElement | null>(null);
+  /** A point of the window in canvas coordinates, in the editor and on the static view alike. */
+  const toCanvas = (client: Point): Point => {
+    // Not on the grid: the exported area is the rectangle that was dragged, to the pixel.
+    if (live) return live.controller.canvasPoint(client, true);
+    const rect = view.root.current?.querySelector<HTMLElement>("[data-cv-scroll]")?.getBoundingClientRect();
+    const v = viewStore.viewport();
+    return rect && v.zoom > 0 ? { x: (client.x - rect.left - v.x) / v.zoom, y: (client.y - rect.top - v.y) / v.zoom } : client;
+  };
+  /** The part of the canvas on screen. */
+  const viewBox = (): Box | null => {
+    const rect = (live ? area.current?.querySelector<HTMLElement>("[data-cv-editor]") : view.root.current?.querySelector<HTMLElement>("[data-cv-scroll]"))?.getBoundingClientRect();
+    if (!rect || rect.width <= 0 || rect.height <= 0) return null;
+    const a = toCanvas({ x: rect.left, y: rect.top });
+    const b = toCanvas({ x: rect.right, y: rect.bottom });
+    return { x: a.x, y: a.y, w: b.x - a.x, h: b.y - a.y };
+  };
+  const openExport = (preset: ExportPreset = {}) => {
+    if (gone || pickingArea || document.querySelector("dialog[open]")) return;
+    const active = document.activeElement;
+    exportOpener.current = active instanceof HTMLElement && active !== document.body ? active : null;
+    const shown = viewBox();
+    setExporting((e) => ({ preset, view: shown, n: (e?.n ?? 0) + 1 }));
+  };
+  /** After the drag, or its cancel: back to the dialog, with focus first returned to where the dialog came from. */
+  const endAreaPick = (box: Box | null) => {
+    setPickingArea(false);
+    if (exportOpener.current?.isConnected) exportOpener.current.focus({ preventScroll: true });
+    else api.focusCanvas();
+    if (!box) say("Export area cancelled");
+    const shown = viewBox();
+    setExporting((e) => ({ preset: { scope: "area", area: box }, view: shown, n: (e?.n ?? 0) + 1 }));
+  };
+
   useEffect(() => {
     host.current = {
       toast: toast.toast,
@@ -536,6 +594,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
         // Below 1024 px one panel is open at a time.
         if (!beside) setOutlineSession(false);
       },
+      exportRequest: openExport,
     };
   });
   /**
@@ -662,12 +721,20 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const shell = useRef<HTMLDivElement>(null);
   const showInspectorToggle = wantsEditor && beside && !gone && !editor.failed;
   // Alt+O and Alt+I, from wherever the focus is, except where the key types a character.
-  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false });
+  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false, export: () => {} });
   useEffect(() => {
-    panelKeys.current = { outline: toggleOutline, inspector: () => setInspectorCollapsed(!inspectorCollapsed), hasInspector: showInspectorToggle };
+    panelKeys.current = { outline: toggleOutline, inspector: () => setInspectorCollapsed(!inspectorCollapsed), hasInspector: showInspectorToggle, export: () => openExport() };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // Cmd or Ctrl with Shift+E opens the Export dialog (8.19), under the same rules as the panel keys.
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "e") {
+        if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
+        if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        e.preventDefault();
+        panelKeys.current.export();
+        return;
+      }
       const panel = panelShortcut(e);
       if (!panel || e.defaultPrevented || document.querySelector("dialog[open]")) return;
       if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
@@ -715,6 +782,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
       : []),
     { label: "Rename", icon: <Pencil />, disabled: archived, onSelect: () => titleBox.current?.querySelector("button")?.click() },
     { label: "Copy link to canvas", icon: <Link2 />, onSelect: () => void copyLink() },
+    { label: "Export…", icon: <Download />, disabled: gone, onSelect: () => openExport() },
     { label: "Tidy frames", icon: <LayoutGrid />, disabled: archived, onSelect: () => void tidy() },
     { label: "Shortcuts", icon: <Keyboard />, onSelect: () => (live ? live.controller.openDialog({ kind: "shortcuts" }) : setShortcutsOpen(true)) },
     "separator",
@@ -885,6 +953,15 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             </button>
           </>
         )}
+        {!owner && !gone && (
+          // On a phone the bar has no room for it: with a share link the line under the bar holds it there.
+          <Tooltip side="bottom" className={cn("shrink-0", shareState && "max-sm:hidden")} content="Export a picture or a PDF">
+            <button type="button" aria-keyshortcuts="Control+Shift+E Meta+Shift+E" onClick={() => openExport()} className={barButton()}>
+              <Download className="size-4" aria-hidden />
+              <span className="@max-5xl:sr-only">Export</span>
+            </button>
+          </Tooltip>
+        )}
         {!gone && <ZoomControl zoom={zoom} api={api} />}
         {owner ? (
           <DropdownMenu label="Canvas menu" trigger={<MoreHorizontal className="size-4" aria-hidden />} triggerClassName="h-8 min-w-8 pointer-coarse:size-10" items={menu} />
@@ -899,13 +976,24 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
       {/* What the bar has no room for on a phone. */}
       {chip && <div className="flex shrink-0 items-center border-b border-border bg-surface px-3 py-1.5 sm:hidden">{chip}</div>}
       {!owner && shareState && !gone && (
-        <p className={cn("shrink-0 border-b border-border bg-surface px-4 py-1.5 text-xs text-fg-muted md:hidden", !(frozenLine || expiryLine) && "sm:hidden")}>
-          <span className="sm:hidden">
-            {modeText}
-            {(frozenLine || expiryLine) && " · "}
-          </span>
-          {[frozenLine, expiryLine].filter(Boolean).join(" · ")}
-        </p>
+        <div className={cn("flex shrink-0 items-center gap-2 border-b border-border bg-surface py-1 pr-2 pl-4 text-xs text-fg-muted md:hidden", !(frozenLine || expiryLine) && "sm:hidden")}>
+          <p className="min-w-0 flex-1 py-0.5">
+            <span className="sm:hidden">
+              {modeText}
+              {(frozenLine || expiryLine) && " · "}
+            </span>
+            {[frozenLine, expiryLine].filter(Boolean).join(" · ")}
+          </p>
+          <button
+            type="button"
+            aria-keyshortcuts="Control+Shift+E Meta+Shift+E"
+            onClick={() => openExport()}
+            className={buttonClass("ghost", "sm", "gap-1.5 text-fg-muted pointer-coarse:h-9 sm:hidden")}
+          >
+            <Download className="size-3.5" aria-hidden />
+            Export
+          </button>
+        </div>
       )}
 
       {archived && (
@@ -958,6 +1046,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
               onActivate={activate}
               onReveal={api.reveal}
               editing={outlineEditing}
+              onExportFrame={(id) => openExport({ scope: "frame", frame: id })}
               header={
                 live && live.es.notices.length > 0 ? (
                   <ul aria-label="Removed by someone else" className="flex flex-col gap-1">
@@ -995,6 +1084,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           ) : (
             <CanvasView view={view}>{children}</CanvasView>
           )}
+          {pickingArea && !gone && <AreaPicker toCanvas={toCanvas} onPick={endAreaPick} onCancel={() => endAreaPick(null)} />}
           {controller && editor.module && <editor.module.LostTexts controller={controller} />}
           {arrival?.offscreen && !gone && (
             <button
@@ -1055,6 +1145,27 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           />
           <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
         </>
+      )}
+      {exporting && !gone && (
+        <ExportDialog
+          key={exporting.n}
+          onClose={() => setExporting(null)}
+          preset={exporting.preset}
+          prefs={exportPrefs}
+          onPrefs={setExportPrefs}
+          canvasTitle={shownTitle}
+          // The editor draws what this tab has, saved or not. Without it the canvas is read again, so the file is not older than the page.
+          load={async () => (live ? [...live.controller.getSnapshot().elements.values()] : (await transport.snapshot()).elements)}
+          selected={live ? live.es.selected : null}
+          view={exporting.view}
+          onDrawArea={() => {
+            setExporting(null);
+            setPickingArea(true);
+          }}
+          assetUrl={transport.assetUrl}
+          credentials={spec.kind === "owner" ? "same-origin" : "omit"}
+          say={say}
+        />
       )}
       {mode === "edit" && <GuestNameDialog guest={guest} />}
       <div aria-live="polite" className="sr-only">

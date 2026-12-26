@@ -11,12 +11,12 @@ import { envExports, keychainCommands } from "@/lib/shell-env";
 
 type SpaceOption = { id: string; name: string; key: string };
 
-function CodeBlock({ label, shown, copy }: { label: string; shown: string; copy: string }) {
+function CodeBlock({ label, shown, copy, copyLabel }: { label: string; shown: string; copy: string; copyLabel?: string }) {
   return (
     <div className="overflow-hidden rounded-lg border border-border bg-surface-2">
       <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-1">
         <span className="text-[12px] font-medium text-fg-muted">{label}</span>
-        <CopyButton value={copy} label={`Copy ${label.toLowerCase()}`} size="xs" />
+        <CopyButton value={copy} label={copyLabel ?? `Copy ${label.toLowerCase()}`} size="xs" />
       </div>
       <pre className="overflow-x-auto px-3 py-2.5 font-mono text-[12px] leading-relaxed whitespace-pre-wrap break-all text-fg">
         {shown}
@@ -90,6 +90,17 @@ export function ConnectView({ origin, token, spaces }: { origin: string; token: 
       `curl ${origin}/api/v1/board.md \\\n  -H "Authorization: Bearer ${t}"${keyHeader(k)}`,
     ].join("\n");
 
+  const skillBrief = (t: string, k: string) =>
+    [
+      `Track your work in Taskhub.`,
+      `1. Read the install steps: curl -s ${origin}/api/v1/skill`,
+      `2. Follow them to install the skill, then use it for all tracking.`,
+      `Token: TASKHUB_TOKEN=${t}`,
+      k
+        ? `Space key: TASKHUB_KEY=${k}`
+        : `No Space key yet: create a Space (th create-space <name>) and tell me its key.`,
+    ].join("\n");
+
   const chatBrief = (t: string, k: string) =>
     [
       `Track your work in Taskhub over its REST API with curl.`,
@@ -151,9 +162,15 @@ export function ConnectView({ origin, token, spaces }: { origin: string; token: 
 
       <Section
         title="Give this to any chat"
-        description="Paste it into a chat that can run curl. It reads the guide at /api/v1 and tracks its work from there; no setup on the chat's side."
+        description="Paste it into a chat that can run curl. It reads the install steps at /api/v1/skill, saves the skill's two files and tracks its work with them. Pick a Space above to put its key in the message."
       >
-        <CodeBlock label="Message for the chat" shown={chatBrief(shownToken, shownKey)} copy={chatBrief(token, space?.key ?? "")} />
+        <CodeBlock label="Message for the chat" shown={skillBrief(shownToken, shownKey)} copy={skillBrief(token, space?.key ?? "")} />
+        <CodeBlock
+          label="For a chat that cannot install files"
+          shown={chatBrief(shownToken, shownKey)}
+          copy={chatBrief(token, space?.key ?? "")}
+          copyLabel="Copy the curl-only message"
+        />
       </Section>
 
       <Section

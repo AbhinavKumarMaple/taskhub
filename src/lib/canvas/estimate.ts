@@ -26,19 +26,29 @@ function lineCount(text: string, perLine: number): number {
   return lines;
 }
 
+/** How many characters one line of a note holds at width `w`. The export wraps a note's text by the same count. */
+export function noteCharsPerLine(w: number, opts: { size?: TextSize; style?: NoteStyle } = {}): number {
+  const f = opts.style === "heading" ? HEADING_FACTOR : SIZE_FACTOR[opts.size ?? "m"];
+  return Math.max(1, Math.floor((w - 24) / (7 * f)));
+}
+
 /** The height a note needs for its text at width `w`. */
 export function estimateNoteHeight(text: string, w: number, opts: { size?: TextSize; style?: NoteStyle } = {}): number {
   const f = opts.style === "heading" ? HEADING_FACTOR : SIZE_FACTOR[opts.size ?? "m"];
-  const perLine = Math.max(1, Math.floor((w - 24) / (7 * f)));
-  return Math.ceil(lineCount(text, perLine) * LINE * f + 24);
+  return Math.ceil(lineCount(text, noteCharsPerLine(w, opts)) * LINE * f + 24);
 }
 
 /** The height a shape needs for its label at width `w`. A diamond and an ellipse use 60 percent of it. */
 export function estimateShapeHeight(label: string, w: number, opts: { shape?: ShapeName; size?: TextSize } = {}): number {
   const f = SIZE_FACTOR[opts.size ?? "m"];
+  return Math.ceil(lineCount(label, shapeCharsPerLine(w, opts)) * LINE * f + 32);
+}
+
+/** How many characters one line of a shape's label holds at width `w`, for sizing a new shape. */
+export function shapeCharsPerLine(w: number, opts: { shape?: ShapeName; size?: TextSize } = {}): number {
+  const f = SIZE_FACTOR[opts.size ?? "m"];
   const usable = opts.shape === "diamond" || opts.shape === "ellipse" ? w * 0.6 : w;
-  const perLine = Math.max(1, Math.floor((usable - 32) / (8 * f)));
-  return Math.ceil(lineCount(label, perLine) * LINE * f + 32);
+  return Math.max(1, Math.floor((usable - 32) / (8 * f)));
 }
 
 /** The size of a graph node that came without one: wide enough for its label, between 120 and 280. */

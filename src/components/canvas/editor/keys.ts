@@ -203,6 +203,7 @@ export function editorShortcuts(guest: boolean): [string, string][] {
     ["Plus, Minus", "Zoom in and out"],
     ...(guest ? [] : ([[`${c}+Shift+L`, "Lock or unlock"]] as [string, string][])),
     ["Shift+F10", "Actions for the selection"],
+    [`${c}+Shift+E`, "Export the selection, a frame, an area or the whole canvas"],
     ["Alt+T", "Go to the newest notification"],
     ["Shift+?", "This list"],
   ];

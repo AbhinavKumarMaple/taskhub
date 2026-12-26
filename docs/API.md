@@ -48,6 +48,34 @@ Canvas errors add fields to `error`: `rule` (a stable code such as `stale`, `loc
 - **Caching.** Responses are `Cache-Control: no-store`, error responses included.
 - **Nesting.** A canvas body nested more than 32 levels deep is 400 `invalid`: `The body is nested too deeply.`
 
+### Guide and skill (no token)
+
+These four are public text with this deployment's host filled in. They hold no secrets.
+
+| Method | Path | Notes |
+|---|---|---|
+| GET | `/` | `GET /api/v1` itself: the guide for chats, as markdown: credentials, the tracking rules as curl calls, every endpoint. Names the current skill version |
+| GET | `/skill` | Install steps written for an AI, as plain text: the two files, where Claude Code and Codex keep them, how credentials are supplied, a check, the skill version |
+| GET | `/skill/SKILL.md` | The skill's instructions (`text/markdown`) |
+| GET | `/skill/th` | The skill's bash helper (`text/x-shellscript`, file name `th`). Its default site is the host that served it; `TASKHUB_URL` overrides that |
+
+The skill is a folder `taskhub` holding `SKILL.md` and `scripts/th`. `th` reads `TASKHUB_TOKEN` and `TASKHUB_KEY`
+from the environment, or the macOS Keychain items `taskhub-agent-token` and `taskhub-space-<project>`. Nothing
+served here contains a token or a key.
+
+- **Version.** One constant, `SKILL_VERSION` in `src/server/skill/version.ts`, is written into all four responses
+  (`TH_VERSION` in the script). It is a date. Change it whenever `skill-md.ts` or `th-script.ts` changes.
+- **Updating.** `th version` prints the installed version and the site's. `th update` downloads both files again
+  into the skill folder the script runs from, checks them and moves them into place. A copy of `th` outside a
+  `skills/taskhub/scripts` folder is not replaced: it prints the two URLs to fetch.
+- **Origin.** The host written into the files comes from the request (`X-Forwarded-Host`, else `Host`). It must be
+  a plain `https://name[:port]` origin, or `http://` on `localhost`, `127.0.0.1` or `[::1]`; anything else gets
+  400 `invalid`. `th version` and `th update` hold `TASKHUB_URL` to the same rule and refuse any other scheme.
+  Behind a proxy of your own, make it set `X-Forwarded-Host` itself, as Vercel does.
+- **Caching.** `Cache-Control: no-store`, like the rest of the API: a copy built for one request's host is never
+  served to another.
+- **Share hostname.** Like the rest of the API, these answer 404 on `SHARE_ORIGIN`.
+
 ### Spaces
 
 | Method | Path | Notes |

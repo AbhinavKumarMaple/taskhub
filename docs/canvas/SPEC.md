@@ -1674,7 +1674,7 @@ The page is full bleed, using the `-m-6` pattern. The server component calls `re
 
 Layout:
 
-- Top bar, 48 px. Left to right: back link to the list, the title, the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`.
+- Top bar, 48 px. Left to right: back link to the list, the title, the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Export, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`. "Export" opens the dialog of 8.19.
 - The Share button shows the number of active links and reads "Shared, can edit" when one of them is an edit link. Its accessible name is "Share, 2 active links, 1 can edit". The owner can see at a glance that the canvas is public.
 - Tool rail on the left, 44 px wide, editor only.
 - The canvas fills the rest. It has a dotted background made from `--border`.
@@ -1855,7 +1855,7 @@ Text editing:
 - Text fields enforce their limit while typing, with a counter from 90 percent of it.
 - One commit is one op and one undo step.
 
-Context menu, also on Shift+F10 and the menu key: Edit text, Duplicate, Copy, Paste, Bring to front, Send to back, Move to frame, Make comparison (two images), Swap before and after (a compare), Select several, Lock or Unlock (owner), Copy link to element, Delete.
+Context menu, also on Shift+F10 and the menu key: Edit text, Duplicate, Copy, Paste, Bring to front, Send to back, Move to frame, Make comparison (two images), Swap before and after (a compare), Select several, Lock or Unlock (owner), Copy link to element, Export selection, Export frame (one frame selected), Delete. The two Export entries open the dialog of 8.19.
 
 Copy and paste. Cmd/Ctrl+C puts the selection on the system clipboard as text: a JSON object marked `{"taskhubCanvas": 1, "source": "<canvas ref or share id>", "elements": [...]}`.
 
@@ -1889,6 +1889,7 @@ Keyboard map, when focus is on the canvas and not in a text field:
 | Plus and minus, with no modifier | Zoom in and out |
 | Shift+? | The shortcuts dialog |
 | Cmd/Ctrl+Shift+L | Lock or unlock, owner only |
+| Cmd/Ctrl+Shift+E | The Export dialog of 8.19. It also works on the static view and on a share page. |
 | Shift+F10, the menu key | Context menu |
 | Alt+T | Move focus to the newest toast |
 | Alt+O | Show or hide the outline panel. Also works in Read mode and on a share page. |
@@ -1961,7 +1962,7 @@ Tree keyboard and ARIA:
 - Enter selects that element alone and brings it into view. Focus stays in the tree. Space adds the row to or removes it from the selection. Shift+Up and Shift+Down extend it.
 - Shift+F10 or the menu key opens the row's menu. Delete removes the selected rows. F2 edits the text on the canvas.
 - Tree selection and canvas selection are one state.
-- In the static view the tree is single-select, and Enter scrolls to the element and focuses it.
+- In the static view the tree is single-select, and Enter scrolls to the element and focuses it. A frame's row has one action there, "Export frame" (8.19): a button on the row for pointer and touch, with `aria-hidden` and `tabindex="-1"` like the editor's row controls, and Shift+F10 or the menu key from the keyboard.
 
 ### 8.10 Versions panel
 
@@ -2110,6 +2111,61 @@ The owner's main loop is: a chat posts, the owner opens the canvas later. The pa
 - Each such row and its frame carry a dot with the accessible text "changed since your last visit, by claude:shop". The marks clear when the chip is dismissed.
 - A change that arrives off screen while the page is open adds a chip at the nearest edge of the canvas, "Changed by claude:shop", which pans to it.
 
+### 8.19 Export
+
+A person can save a picture or a PDF page of a canvas: all of it, one frame, the selection, or an area. Everything happens in the browser. There is no server rendering, no new route and no new dependency, and nothing is uploaded.
+
+Where it opens:
+
+- "Export" in the canvas menu of the owner page, and an Export button in the header of a share page. A visitor on a view link may export too. Below 640 px the share page's header has no room for the button, so it sits at the end of the line under the header that states the link's mode and expiry.
+- "Export selection" in the editor's context menu, which the outline's row menus and the selection toolbar's "More" also show, and "Export frame" there when one frame is selected.
+- "Export frame" on a frame's row of the outline in the static view, see 8.9.
+- Cmd/Ctrl+Shift+E, from anywhere on the page except a text field or an open dialog. The key is free in the app and in Chrome and Safari. In Firefox on Windows and Linux it opens the developer tools' network panel elsewhere, and on a canvas page the page takes it.
+
+The dialog has these parts:
+
+| Part | Choices |
+|---|---|
+| What to export | Selection, Frame, Whole canvas, Area. Selection is offered only in the editor, is disabled with nothing selected and is the starting choice when something is. Frame has a list of the frames and starts on the frame under the middle of the view. Focus starts on the chosen one. |
+| Format | PNG, SVG, PDF |
+| Scale, PNG only | 1x, 2x |
+| Background | Theme, White, Transparent. Transparent is for PNG and SVG. White uses the light colours whatever the page shows, because dark-theme text cannot be read on white. |
+| Output | One line with the size of the result in pixels, and what was scaled down |
+
+Format, scale and background stay as chosen for the next export on the same page.
+
+Scopes. `planExport(elements, scope)` in `src/lib/canvas/export/scope.ts` returns the ids to draw and the box of the picture:
+
+- Whole canvas: everything, with 24 px around the content.
+- Selection: the selected elements, what is in a selected frame, and every connector whose two ends are both among them, whether the connector itself was selected or not. A connector with one end outside is left out. 24 px around the union of the boxes.
+- Frame: the frame, its children and the connectors between them, with 24 px around.
+- Area: a rectangle in canvas coordinates, rounded outward to whole pixels and at least 8 px a side. Every element whose box touches it is drawn, and every connector whose two ends span it. The picture is the rectangle itself, so what reaches past it is cut at its edge.
+
+Choosing an area. "Draw on the canvas" closes the dialog and puts a layer over the canvas on which the pointer drags a rectangle. It works the same on the static view and in the editor, where the rectangle is taken as dragged and not moved onto the grid. Escape or the layer's Cancel button leaves it. Either way the dialog opens again, with the dragged rectangle in its fields. The keyboard route needs no drag: the dialog has X, Y, Width and Height fields in canvas pixels, which start with the part of the canvas on screen.
+
+How the file is made. One pure function, `exportSvg(elements, assets, bounds, options)` in `src/lib/canvas/export/svg.ts`, writes a single SVG document from the element data. All three formats come from it.
+
+- Elements are drawn from their data by the rules the page uses: `layoutConnectors` and `connectorPath` for connectors, the paint order of 5.4, the chart rules of 8.17 and the shapes of `ShapeBox`. The colours are the values of `globals.css` for the light and the dark theme, kept in `palette.ts`. A test reads the stylesheet and fails when the two differ.
+- Text is SVG `<text>`. An SVG that stands alone has no layout engine, so lines break by character count: a note by the count `estimate.ts` sizes notes with, a shape's label by the room `ShapeBox` gives it on the page (the middle 64 percent of a diamond or an ellipse). Each element is cut at its box as on the page. A note's Markdown is read by a small line-based reader: paragraphs, headings, lists with task boxes, block quotes, code, rules and table rows as text. Line breaks can therefore differ from the page by a word. `foreignObject` is not used, because many SVG viewers do not draw it.
+- The Markdown reader runs in time that grows in step with the text. Its inline pattern has no part that can run from every bracket to the end of the note, and the parts for a link's text, address and title are bounded. A guest on an edit link can write a note of 32 KB of open brackets, and an export of it must not hold the page. A test times such notes.
+- A comparison is drawn side by side, whatever mode it shows on the page. The "Show data" row of a chart is left empty.
+- Images. Before drawing, the page fetches the bytes of every picture the drawn elements name from the asset URL it already uses, `/api/v1/canvases/{ref}/assets/{id}` or `/api/share/{token}/assets/{id}`, and passes them in as `data:` URLs. The file is whole on its own and the PNG canvas is not tainted. An asset that cannot be read, or that is not an image, is drawn as the "Image not available" box of 8.13 with its alt text, and the result says how many.
+- The fetch asks for the browser's stored copy (`cache: "force-cache"`): an asset never changes under its id, the page's own `<img>` has fetched it already, and on a share link every request that reaches the server spends the link's budget (4). On a 429 the picture is tried once more after the `Retry-After` wait, when that is 15 seconds or less.
+- For a PNG and a PDF page, a picture larger than it is drawn is made smaller before it goes into the drawing: to its box times the PNG's scale, or to twice its box for a PDF. An upload may hold 40 million pixels, and a dozen of those whole in one drawing ask for more memory than a phone has. The SVG file keeps every picture's own bytes. An uploaded SVG is never redrawn.
+- PNG: the SVG is drawn onto a `<canvas>` through an `Image` and saved with `toBlob`. A PNG is at most 8,192 px on its longer side and 32 million pixels, or 16,777,216 pixels on iOS and iPadOS, where a larger canvas comes out empty (`pngPixelLimit` in `output.ts`). A larger area is scaled down to fit, and the dialog says so before and after. Where the browser still gives no canvas, no bytes or an empty picture, the same drawing is tried at half the size, up to three times, and the result says it was scaled down.
+- PDF: the browser's print dialog opens on a page that holds the drawing and nothing else, with `@page { size: <w>px <h>px; margin: 0 }`, so "Save as PDF" gives one vector page of the content's size with text that can be selected. A browser that does not honour the page size, or a person who picks a paper size, gets the whole drawing scaled to fit that page, on white: the print view fills the page it is given and the SVG's view box keeps the drawing whole. The page is at most 200 inches a side. The dialog closes once the print dialog has been asked for and does not wait for it: some browsers never report the end of printing. The print view is taken down on `afterprint`, after ten minutes, or by the next export. No PDF library is used: `jspdf` with `svg2pdf.js` is well over 150 KB gzipped. The drawing is put into the page's own document for the time of the print and not into a frame, because share pages send `frame-src 'none'` (11.2) and a print style sheet needs no frame. The SVG is parsed as XML and its nodes are imported. No HTML is set from a string.
+- SVG: the document itself, with an XML declaration.
+
+The file name is `<canvas title>-<scope or frame title>-<yyyy-mm-dd>.<ext>`, with the day on the visitor's clock. Each part keeps letters and digits of any script, turns everything else into single hyphens and is cut at 60 characters.
+
+Security. The exported document follows section 11: every string of an element is escaped text, and no element field becomes markup, an attribute name or a URL. The only `href` in the document is a `data:image/...;base64,` URL on an `<image>`, checked against that pattern. An uploaded SVG is embedded that way and never inlined, so it stays as sandboxed as it is on the page (11.1 row 3). The document holds no script, style sheet, link, `foreignObject` or reference to another origin. Ids are `cvx-` and a counter.
+
+Loading. The dialog imports only the scope and size functions. The drawing code and the code that makes the file arrive through `import()` when Export is pressed, so Read mode and share pages do not download them before.
+
+Feedback. A toast reports the file name or the failure, and the same line goes to the live region of 10.4.
+
+Not in this release: a moving view under the area layer (set the view first, or type the numbers), the page's web font inside a PNG or an SVG file (the file names Inter and falls back to the system font), and an export made by the server, see section 14.
+
 ## 9. Sync
 
 There are no websockets and no second service. Open pages poll.
@@ -2246,6 +2302,7 @@ The full map is in 8.4 and 8.6. Points that matter here:
 - The compare slider is a native range input: arrow keys move it by 1, Page Up and Page Down by 10, Home and End to the ends. Its `aria-label` is "Show more of the after image" and its `aria-valuetext` reads "60 percent after".
 - Shortcuts that are single letters only act when focus is on the canvas, never while typing.
 - Shift+? lists every shortcut.
+- Export needs no drag either: the dialog of 8.19 takes an area as four numbers.
 
 ### 10.4 Announcements
 
@@ -2877,6 +2934,13 @@ Two files, so the service side and the rendering side can be written by differen
 - The canvas `urlTransform` on each link of case 129.
 - Source checks: no file under `src/components/canvas` contains `dangerouslySetInnerHTML` or imports `next/image`, and none imports from `src/server/` except with `import type`.
 
+`src/lib/canvas/export/export.test.ts`, for the export of 8.19:
+
+- The bounds and the drawn ids of each scope, the connector rule of a selection, an area that is rounded outward, too small or not a number.
+- `exportSvg` for every kind: the output is well-formed XML made only of the tags the exporter writes. With `<img src=x onerror=alert(1)>` and `"><script>alert(1)</script>` in every text field, and values outside the enums, it holds no `<script`, no event attribute, no `style`, no `foreignObject`, and no `href` other than a base64 image `data:` URL on an `<image>`.
+- An uploaded SVG is the `href` of an `<image>` and never markup. A missing asset, an `https:` URL, a `data:text/html` URL and a `data:` URL with a quote in it are drawn as "Image not available".
+- File names, the PNG and PDF size limits, text wrapping, the Markdown reader, and the palette against `globals.css`.
+
 Checks that need a built server. `scripts/canvas-smoke.mjs`, run as `npm run smoke:canvas` against `npm run build && npm start`, the same way `smoke:mcp` runs today:
 
 - An SVG asset fetched over HTTP has exactly one `Content-Security-Policy` header, and it contains `sandbox`. The same for a task attachment.
@@ -2943,6 +3007,7 @@ Added checks:
 39. Bar, line and pie charts follow 8.17. A paste of cells from a spreadsheet fills the Data field.
 40. Concurrency, against a real Postgres such as a Neon branch, because PGlite has one connection and cannot show lock bugs: 40 parallel ops batches from 4 actors on one canvas end with `seq` = start + 40, every field written is present, and no call answers 500. 10 parallel uploads of the same bytes give one asset row and no 500. 20 parallel uploads at 299 MB store only what fits [177]. An upload that reuses an old unused asset, run against a cleanup of the same Space, never leaves a dangling reference [183].
 41. Deploy steps: the firewall rate rule on `/share/*`, `/api/share/*` and `/_next/image` exists on the host. The `th` helper and the owner's instructions for chats carry the changes of appendix A.
+42. Export (8.19), in Chrome, Safari and Firefox: a PNG at 1x and 2x, an SVG and a PDF of the whole canvas, of one frame, of a selection with a connector between two of its elements, and of a dragged area, in the light and the dark theme and with each background. The PNG has the stated pixel size. The SVG opens in a browser and in a drawing program. The PDF is one page with text that can be selected. An uploaded SVG image and both sides of a comparison appear in all three. The same on a view link, where the page's CSP must not block the image fetches or the print view. The network panel shows no request for the export chunk before Export is pressed.
 
 Build checks: `npx tsc --noEmit`, `npm run lint`, `npm test`, `npm run build` and `npm run smoke:canvas` all pass.
 
@@ -2956,7 +3021,7 @@ Build checks: `npx tsc --noEmit`, `npm run lint`, `npm test`, `npm run build` an
 | Freehand drawing, arrows that point at nothing, rotation | The model has no place for them, and they would mean a canvas-drawing library four times the size with no screen reader access. |
 | Snap lines against other elements, align and distribute commands | Paid examples in React Flow, and not needed for the three uses. The 8 px grid covers alignment. |
 | Fixed attach sides on connectors, and routing connectors around boxes | Connectors attach on the line between centres. Routing around obstacles is a large job for a small gain at this size. |
-| Server-made PNG of a frame, and PNG or PDF export | Unproven on this stack. A chat that needs to look opens a one-hour view link in its browser tool. |
+| Server-made PNG of a frame | Unproven on this stack. A chat that needs to look opens a one-hour view link in its browser tool. A person exports from the browser, see 8.19. |
 | Mermaid or other diagram text as input | The `graph` op covers flowcharts. A stable Mermaid without a browser DOM is not out yet. |
 | Charts beyond bar, line and pie, and charts from large data | The chart is for a handful of numbers. Larger data belongs in a document. |
 | A third compare mode that blinks between the images | Side by side and slider cover the need. |
@@ -2983,6 +3048,7 @@ New:
 - `drizzle/0004_canvas.sql` and its snapshot, from `npm run db:generate -- --name canvas`
 - `src/lib/limits.ts` (the three existing image limits, no imports)
 - `src/lib/canvas/limits.ts`, `types.ts` (wire types, `Writer`, `upgradeElement`), `ids.ts` (the id pattern, generated ids, the guest id rule), `geometry.ts` (bounds, `connectorPath`, `initialViewport`, reading order), `estimate.ts` (text estimates), `chart.ts` (ticks, data text), `links.ts` (the canvas `urlTransform`), `colors.ts`, with `ids.test.ts`, `geometry.test.ts` and `chart.test.ts`
+- `src/lib/canvas/export/`: `scope.ts`, `svg.ts`, `chart-svg.ts`, `text.ts`, `palette.ts`, `output.ts`, with `export.test.ts` (8.19)
 - `src/lib/shrink-image.ts`
 - `src/server/share-token.ts` and `src/server/share-origin.ts` (`shareOrigin`, `shareUrl`, `isShareHost`, `assertAppHost`), with `share-token.test.ts`
 - `src/server/validation-canvas.ts` with its test
@@ -2992,7 +3058,7 @@ New:
 - `src/app/api/share/_lib/http.ts`, and `src/app/api/share/[token]/route.ts`, `seq`, `changes`, `ops`, `assets`, `assets/[id]`
 - `src/app/(app)/canvases/page.tsx`, `loading.tsx`, `[ref]/page.tsx`, `[ref]/loading.tsx`, `actions.ts`
 - `src/app/share/[token]/layout.tsx`, `page.tsx`
-- `src/components/canvas/`: `canvases-view.tsx`, `canvas-static.tsx`, `canvas-view.tsx`, `canvas-shell.tsx`, `transport.ts`, `side-panel.tsx`, `lightbox.tsx`, `compare-dialog.tsx`, `outline-panel.tsx`, `versions-panel.tsx`, `share-dialog.tsx`, `guest-name.tsx`, and `elements/*`
+- `src/components/canvas/`: `canvases-view.tsx`, `canvas-static.tsx`, `canvas-view.tsx`, `canvas-shell.tsx`, `transport.ts`, `side-panel.tsx`, `lightbox.tsx`, `compare-dialog.tsx`, `outline-panel.tsx`, `versions-panel.tsx`, `share-dialog.tsx`, `guest-name.tsx`, `segmented.tsx`, `elements/*`, and `export/` with `export-dialog.tsx`, `area-picker.tsx` and `run-export.ts` (8.19)
 - `src/components/canvas/editor/`: `canvas-editor.tsx`, `mapping.ts`, `sync-logic.ts`, `undo-logic.ts`, each of the three logic files with its test, `use-sync.ts`, `nodes.tsx`, `edge.tsx`, `tools.tsx`, `keyboard.ts`, `inspector.tsx`, `selection-toolbar.tsx`, `context-menu.tsx`, `element-picker.tsx`, `chart-dialog.tsx`, `uploads.ts`
 - `tests/api/canvas-rest.test.ts`, `canvas-mcp.test.ts`, `canvas-guide.test.ts`, `share.test.ts`
 - `scripts/canvas-smoke.mjs`

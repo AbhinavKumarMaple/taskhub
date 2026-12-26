@@ -10,6 +10,8 @@ You, the owner, sign into the web app and see every Space.
 
 - Web app: board, lists, task sheet, ⌘K search, light and dark themes.
 - REST API under `/api/v1` (see [docs/API.md](docs/API.md)).
+- A skill any AI can install from the site: `GET /api/v1/skill` has the steps, `/api/v1/skill/SKILL.md` and
+  `/api/v1/skill/th` are its two files (see [Connect Claude](#connect-claude)).
 - MCP server at `/api/mcp` (Streamable HTTP) with 42 tools for chats.
 - Canvases: sheets with before and after screenshots, flowcharts and notes, written by chats and edited in the
   app, with share links for people who do not sign in (see [Canvas and share links](#canvas-and-share-links)).
@@ -140,6 +142,15 @@ the header:
   }
 }
 ```
+
+**The skill.** A chat that can run `curl` and save files needs no MCP setup. The top block of the Connect page
+is a short message to paste into it: the chat reads the install steps at `https://<host>/api/v1/skill`, saves
+`SKILL.md` and the `th` script into its skills folder, and tracks work with them. Both files are served by the
+app with your host filled in, and neither holds a token or a key: the chat gets those from the message, as
+`TASKHUB_TOKEN` and `TASKHUB_KEY`, or from the macOS Keychain. `th version` tells a chat whether its copy is
+behind the site's, and `th update` replaces it. The files live in `src/server/skill/`; change `SKILL_VERSION`
+there whenever one of them changes. A chat that cannot save files gets the second block instead, which points
+it at the guide at `/api/v1`.
 
 REST works from anything that can send headers; `curl` examples are on the Connect page and in
 [docs/API.md](docs/API.md). Prefer the `X-Space-Key` header over the `space_key` query parameter, since URLs

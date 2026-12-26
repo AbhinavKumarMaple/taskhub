@@ -1,6 +1,6 @@
 "use client";
 
-import { ArrowDownToLine, ArrowUpToLine, ClipboardPaste, Columns2, Copy, CopyPlus, FolderInput, Link2, ListChecks, Lock, LockOpen, Pencil, Repeat2, Trash2 } from "lucide-react";
+import { ArrowDownToLine, ArrowUpToLine, ClipboardPaste, Columns2, Copy, CopyPlus, Download, FolderInput, Link2, ListChecks, Lock, LockOpen, Pencil, Repeat2, Trash2 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef } from "react";
 import type { MenuItem } from "@/components/ui/dropdown-menu";
 import { cn } from "@/lib/cn";
@@ -42,6 +42,9 @@ export function selectionActions(ctrl: EditorController): MenuItem[] {
   items.push("separator", several);
   if (!ctrl.guest) items.push({ label: locked ? "Unlock" : "Lock", icon: locked ? <LockOpen /> : <Lock />, hint: `${mod}${isMac() ? "⇧" : "Shift+"}L`, onSelect: () => ctrl.setLocked(!locked) });
   if (one) items.push({ label: "Copy link to element", icon: <Link2 />, onSelect: () => void ctrl.copyLinkTo(one.id) });
+  // The page's Export dialog, set to the selection or to this frame (8.19). A connector alone is nothing to draw.
+  items.push({ label: "Export selection…", icon: <Download />, disabled: !boxes.length, onSelect: () => ctrl.requestExport({ scope: "selection" }) });
+  if (one?.kind === "frame") items.push({ label: "Export frame…", icon: <Download />, onSelect: () => ctrl.requestExport({ scope: "frame", frame: one.id }) });
   items.push("separator", { label: "Delete", icon: <Trash2 />, hint: "Del", danger: true, disabled: fixed, onSelect: () => ctrl.removeSelection() });
   return items;
 }
