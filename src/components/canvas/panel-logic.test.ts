@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { inspectorIsCollapsed, inspectorShows, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref } from "./panel-logic";
+import { inspectorIsCollapsed, inspectorShows, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref, unseenShortcut } from "./panel-logic";
 
 describe("readPanelPref", () => {
   it("knows the two stored words and nothing else", () => {
@@ -119,5 +119,29 @@ describe("panelShortcut", () => {
     expect(panelShortcut(key("KeyO", { altKey: true, ctrlKey: true }))).toBeNull();
     expect(panelShortcut(key("KeyI", { altKey: true, metaKey: true }))).toBeNull();
     expect(panelShortcut(key("KeyI", { altKey: true, shiftKey: true }))).toBeNull();
+  });
+});
+
+describe("unseenShortcut", () => {
+  const key = (code: string, mods: Partial<{ altKey: boolean; ctrlKey: boolean; metaKey: boolean; shiftKey: boolean }>) => ({
+    code,
+    altKey: false,
+    ctrlKey: false,
+    metaKey: false,
+    shiftKey: false,
+    ...mods,
+  });
+
+  it("maps Alt+N to the next unseen change and Alt+Shift+N to the previous one", () => {
+    expect(unseenShortcut(key("KeyN", { altKey: true }))).toBe("next");
+    expect(unseenShortcut(key("KeyN", { altKey: true, shiftKey: true }))).toBe("previous");
+  });
+
+  it("leaves a plain N, the browser's own keys and the panel keys alone", () => {
+    expect(unseenShortcut(key("KeyN", {}))).toBeNull();
+    expect(unseenShortcut(key("KeyN", { metaKey: true }))).toBeNull();
+    expect(unseenShortcut(key("KeyN", { altKey: true, ctrlKey: true }))).toBeNull();
+    expect(unseenShortcut(key("KeyO", { altKey: true }))).toBeNull();
+    expect(panelShortcut(key("KeyN", { altKey: true }))).toBeNull();
   });
 });

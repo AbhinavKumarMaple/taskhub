@@ -8,7 +8,9 @@ import { PanelActionsProvider } from "@/components/canvas/panel-actions";
 import { linkCounts } from "@/components/canvas/share-logic";
 import { versionParam, versionTitle } from "@/components/canvas/version-logic";
 import { VersionPreview } from "@/components/canvas/version-preview";
+import { withFolderMarks } from "@/lib/canvas/folders";
 import { param } from "@/lib/nav";
+import type { CanvasSummary } from "@/lib/types";
 import { isInAnotherSpace, requireFocus, type Focus } from "@/server/focus";
 import { isAppError } from "@/server/errors";
 import { getCanvas, getCanvasVersion, listCanvases, listCanvasFolders, listShares } from "@/server/service";
@@ -50,11 +52,16 @@ async function otherSpaceOrNotFound(focus: Focus, canvasRef: string) {
   notFound();
 }
 
-/** The focused Space's folders for the sidebar, which lists them on every Canvases page. Nothing under All Spaces. */
-async function FoldersForSidebar({ focus }: { focus: Focus }) {
+/**
+ * The focused Space's folders for the sidebar, which lists them on every Canvases page. Nothing under
+ * All Spaces. `canvases` are the focused Space's canvases when the page has read them anyway: each
+ * folder row then shows a dot for unseen changes (8.18).
+ */
+async function FoldersForSidebar({ focus, canvases = [] }: { focus: Focus; canvases?: CanvasSummary[] }) {
   if (!focus.id) return null;
   const folders = await listCanvasFolders(focus.access, { spaces: focus.spaces });
-  return <SidebarCanvasFolders spaceId={focus.id} folders={folders.map((f) => ({ name: f.name, canvases: f.canvases }))} />;
+  const mine = canvases.filter((c) => c.space.id === focus.id);
+  return <SidebarCanvasFolders spaceId={focus.id} folders={withFolderMarks(folders.map((f) => ({ name: f.name, canvases: f.canvases })), mine)} />;
 }
 
 export default async function CanvasPage({ params, searchParams }: PageProps<"/canvases/[ref]">) {
@@ -86,7 +93,7 @@ export default async function CanvasPage({ params, searchParams }: PageProps<"/c
         revokeShare: revokeShareAction,
       }}
     >
-      <FoldersForSidebar focus={focus} />
+      <FoldersForSidebar focus={focus} canvases={siblings} />
       <CanvasShell
         key={canvas.ref}
         canvas={head}
@@ -96,7 +103,7 @@ export default async function CanvasPage({ params, searchParams }: PageProps<"/c
         assetBase={assetBase}
         space={canvas.space}
         actions={{ rename: renameCanvasAction, archive: archiveCanvasAction, restore: restoreCanvasAction, create: createCanvasAction }}
-        switcher={{ folder: canvas.folder, canvases: siblings.map((c) => ({ ref: c.ref, title: c.title, folder: c.folder })) }}
+        switcher={{ folder: canvas.folder, canvases: siblings.map((c) => ({ ref: c.ref, title: c.title, folder: c.folder, id: c.id, elementSeq: c.elementSeq })) }}
         links={linkCounts(shares)}
       >
         <CanvasStatic canvas={head} elements={canvas.elements ?? []} assetBase={assetBase} mode="owner" taskLinks />

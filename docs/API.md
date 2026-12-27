@@ -213,7 +213,7 @@ charts. It belongs to one Space. Every write raises the canvas's `seq` by one. T
 
 | Method | Path | Request | Response |
 |---|---|---|---|
-| GET | `/canvases` | Query: `space`, `q`, `task`, `folder` (case ignored; `none` = in no folder), `include_archived`, `archived_only` | Array of canvas summaries, newest change first. Each carries `folder` (`""` = none). With `task=T-12`: only canvases that hold a live frame or comparison for that task, each with `frames: ["T-12"]` |
+| GET | `/canvases` | Query: `space`, `q`, `task`, `folder` (case ignored; `none` = in no folder), `include_archived`, `archived_only` | Array of canvas summaries, newest change first. Each carries `folder` (`""` = none) and `elementSeq`, the highest `seq` of a live element (0 when empty; unlike `seq` it does not move for a rename, an archive or a removal). With `task=T-12`: only canvases that hold a live frame or comparison for that task, each with `frames: ["T-12"]` |
 | POST | `/canvases` | `{title, description?, folder?, space_id?}` | 201, the canvas. For a chat, when the Space has a canvas with that title: 200, that canvas with `existing: true` |
 | GET | `/canvases/folders` | Query: `space` | Array of `{space, name, canvases}`: the folders that hold a canvas that is not archived, by Space name, then folder name |
 | PATCH | `/canvases/folders` | `{from, to, space_id?}` | `{space, from, to, canvases}`. Renames the folder on every canvas of the Space in it, archived ones included. A `to` that names another folder joins the two; `to: ""` removes the folder and keeps the canvases. 404 when the Space has no such folder |

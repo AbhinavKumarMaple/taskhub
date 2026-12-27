@@ -32,6 +32,7 @@ describe("canvas lifecycle", () => {
       title: "Shop UI changes",
       description: "Before and after of every UI change",
       seq: 0,
+      elementSeq: 0,
       frameCount: 0,
       elementCount: 0,
       activeLinks: 0,
@@ -50,6 +51,8 @@ describe("canvas lifecycle", () => {
 
     const renamed = await svc.updateCanvas(OWNER, ref, { title: "Shop UI and flows" });
     expect(renamed).toMatchObject({ title: "Shop UI and flows", seq: 1, updatedBy: "owner", createdBy: "claude:shop" });
+    // A new title moves the canvas seq and no element's: the lists show no unseen dot for it (8.18).
+    expect(renamed.elementSeq).toBe(0);
     // No change means no write.
     expect((await svc.updateCanvas(OWNER, ref, { title: "Shop UI and flows" })).seq).toBe(1);
     await expect(svc.updateCanvas(OWNER, ref, { title: "  " })).rejects.toMatchObject({ status: 400 });
@@ -237,7 +240,7 @@ describe("listing and reading", () => {
 
     const list = await svc.listCanvases(chat);
     expect(list.map((c) => c.ref)).toEqual([a.ref, b.ref]);
-    expect(list[0]).toMatchObject({ seq: 1, frameCount: 1, elementCount: 3, activeLinks: 1, updatedBy: "chat", description: "Before and after" });
+    expect(list[0]).toMatchObject({ seq: 1, elementSeq: 1, frameCount: 1, elementCount: 3, activeLinks: 1, updatedBy: "chat", description: "Before and after" });
     expect(list[0]).not.toHaveProperty("frames");
     expect((await svc.listCanvases(chat, { q: "flow checkout" })).map((c) => c.ref)).toEqual([b.ref]);
     expect((await svc.listCanvases(chat, { q: a.ref.toLowerCase() })).map((c) => c.ref)).toEqual([a.ref]);

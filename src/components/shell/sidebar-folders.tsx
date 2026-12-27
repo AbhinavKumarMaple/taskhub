@@ -9,7 +9,8 @@ import { useLayoutEffect, useSyncExternalStore } from "react";
  * folders over with <SidebarCanvasFolders>, and no other Space's folder name is sent to the browser.
  */
 
-export type SidebarFolder = { name: string; canvases: number };
+/** `marks` holds the id and the newest element seq of each canvas of the folder, for the dot of unseen changes (docs/canvas/SPEC.md 8.18). */
+export type SidebarFolder = { name: string; canvases: number; marks?: [id: number, elementSeq: number][] };
 type Held = { spaceId: string; folders: SidebarFolder[] } | null;
 
 let held: Held = null;

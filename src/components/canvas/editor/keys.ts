@@ -186,6 +186,7 @@ export function editorShortcuts(guest: boolean): [string, string][] {
     ["Home, End", "First or last element"],
     ["F6, Shift+F6", "Move between the top bar, the tools, the outline, the canvas and the inspector"],
     ["Alt+O", "Show or hide the outline"],
+    ["Alt+N, Alt+Shift+N", "Go to the next or the previous unseen change"],
     ["Alt+I", "Collapse the inspector, or let it open on selection again"],
     ["Enter", "Select the focused element. On a selected one: edit its text or open it."],
     ["Shift+Enter", "Add the focused element to the selection, or take it out"],

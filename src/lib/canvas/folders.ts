@@ -103,3 +103,21 @@ export function folderNames(folders: readonly { space: SpaceRef; name: string }[
   }
   return [...seen.values()].sort(byName);
 }
+
+/**
+ * The sidebar's folder rows with the id and the newest element seq of each of their canvases, which is all the
+ * browser needs to show a dot on a folder that holds unseen changes (8.18). Archived canvases are
+ * left out, as they are from the counts.
+ */
+export function withFolderMarks<F extends { name: string }>(
+  folders: readonly F[],
+  canvases: readonly { id: number; elementSeq: number; folder: string; archivedAt?: Date | null }[],
+): (F & { marks: [id: number, seq: number][] })[] {
+  const byKey = new Map<string, [number, number][]>();
+  for (const c of canvases) {
+    if (c.archivedAt) continue;
+    const key = folderKey(c.folder);
+    byKey.set(key, [...(byKey.get(key) ?? []), [c.id, c.elementSeq]]);
+  }
+  return folders.map((f) => ({ ...f, marks: byKey.get(folderKey(f.name)) ?? [] }));
+}

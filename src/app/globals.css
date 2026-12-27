@@ -413,22 +413,95 @@
   outline: calc(2px / var(--cv-zoom)) solid var(--ring);
   outline-offset: calc(2px / var(--cv-zoom));
 }
-.cv-layer [data-cv-new] {
-  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
-  outline-offset: calc(3px / var(--cv-zoom));
+/* What this browser has not looked at yet (docs/canvas/SPEC.md 8.18): a ring in the accent colour
+   with a dot on its top right corner, the same dot the outline and the lists of canvases show. The
+   dot is what tells it from the selection outline, the drop target and the focus ring, which are
+   plain blue lines too. A pseudo-element draws it outside the box, so nothing moves. Every length is
+   divided by the zoom: the ring stays 2 px and the dot 12 px on screen however far out the view is.
+   The pseudo-element is 11 px larger than the box on each side and has a transparent 6 px border: the
+   ring is an inset shadow on its padding edge, 5 px outside the element, and the dot is a background
+   in the border box, centred on the middle of the ring's rounded corner (2.34 px in from the box's
+   corner, where a 12 px dot still fits inside the 14 px corner radius that clips it). The same rule draws it in the static view and in
+   the editor. */
+.cv-layer [data-cv-unseen]:not(li, g)::after,
+.cv-editor .cv-node[data-cv-unseen]::after {
+  --cv-u: calc(1px / var(--cv-zoom));
+  content: "";
+  position: absolute;
+  inset: calc(-11 * var(--cv-u));
+  z-index: 1;
+  border: calc(6 * var(--cv-u)) solid transparent;
+  border-radius: calc(14 * var(--cv-u));
+  background: radial-gradient(circle closest-side, var(--accent) 82%, transparent 100%) right calc(2.34 * var(--cv-u)) top calc(2.34 * var(--cv-u)) / calc(12 * var(--cv-u))
+    calc(12 * var(--cv-u)) no-repeat border-box;
+  box-shadow:
+    inset 0 0 0 calc(2 * var(--cv-u)) var(--accent),
+    inset 0 0 calc(9 * var(--cv-u)) calc(1 * var(--cv-u)) color-mix(in srgb, var(--accent) 38%, transparent);
+  pointer-events: none;
 }
-/* A change that arrived while the page was open: marked for three seconds, fading, never flashing. */
-.cv-layer [data-cv-mark] {
-  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
-  outline-offset: calc(3px / var(--cv-zoom));
-  animation: cv-mark 3s ease-out forwards;
+/* Zoomed far out, many rings are on screen and each is a few px large: the soft glow is left out, which also keeps zooming cheap. */
+[data-cv-far] .cv-layer [data-cv-unseen]:not(li, g)::after,
+.cv-editor[data-cv-far] .cv-node[data-cv-unseen]::after {
+  box-shadow: inset 0 0 0 calc(2 * var(--cv-u)) var(--accent);
 }
-@keyframes cv-mark {
-  60% {
-    outline-color: var(--accent);
+/* Seen: the ring fades for three seconds (SEEN_FADE_MS in src/lib/canvas/seen.ts) and is then removed. */
+.cv-layer [data-cv-seen]:not(li, g)::after,
+.cv-editor .cv-node[data-cv-seen]::after {
+  animation: cv-seen 3s ease-out forwards;
+}
+@keyframes cv-seen {
+  to {
+    opacity: 0;
   }
-  100% {
-    outline-color: transparent;
+}
+/* A connector has no box. Under its line lies a second, wider line that shows only while the
+   connector is unseen, and the line itself is at least 2.5 px wide on screen. No filter: a blurred
+   shadow would be drawn again for every line at every step of a zoom. */
+g[data-cv-line] > .cv-line-halo {
+  display: none;
+}
+g[data-cv-line][data-cv-unseen] > .cv-line-halo {
+  display: inline;
+  stroke: var(--accent);
+  stroke-opacity: 0.35;
+  stroke-width: calc(7px / var(--cv-zoom));
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+g[data-cv-line][data-cv-unseen] > path:not(.cv-line-halo) {
+  stroke-width: max(1.5px, calc(2.5px / var(--cv-zoom)));
+}
+g[data-cv-line][data-cv-seen] > .cv-line-halo {
+  animation: cv-seen-line 3s ease-out forwards;
+}
+@keyframes cv-seen-line {
+  to {
+    stroke-opacity: 0;
+  }
+}
+/* A frame that holds something unseen: a soft tint on its title bar, over the bar's own colour and under its text. */
+.cv-frame-head {
+  transition: box-shadow 600ms ease-out;
+}
+[data-cv-unseen-in] .cv-frame-head {
+  box-shadow: inset 0 0 0 999px color-mix(in srgb, var(--accent) 16%, transparent);
+}
+/* Forced colours drop shadows and backgrounds: an outline in the system's highlight colour takes their place. */
+@media (forced-colors: active) {
+  .cv-layer [data-cv-unseen]:not(li, g)::after,
+  .cv-editor .cv-node[data-cv-unseen]::after {
+    inset: calc(-5 * var(--cv-u));
+    border: 0;
+    border-radius: calc(8 * var(--cv-u));
+    outline: calc(3 * var(--cv-u)) dashed Highlight;
+  }
+  [data-cv-unseen-in] .cv-frame-head {
+    outline: calc(2px / var(--cv-zoom)) solid Highlight;
+    outline-offset: calc(-2px / var(--cv-zoom));
+  }
+  g[data-cv-line][data-cv-unseen] > .cv-line-halo {
+    stroke: Highlight;
+    stroke-opacity: 1;
   }
 }
 /* A control on the canvas keeps its size on screen: at least 24 px with a pointer, 44 px with touch. */
@@ -459,8 +532,14 @@
 .cv-note-fade {
   mask-image: linear-gradient(to bottom, #000 calc(100% - 24px), transparent);
 }
+/* With reduced motion nothing fades: the ring stays for a short hold after it was seen and then goes. */
 @media (prefers-reduced-motion: reduce) {
-  .cv-layer [data-cv-mark] {
+  .cv-layer [data-cv-seen]:not(li, g)::after,
+  .cv-editor .cv-node[data-cv-seen]::after,
+  g[data-cv-line][data-cv-seen] > .cv-line-halo {
     animation: none;
+  }
+  .cv-frame-head {
+    transition: none;
   }
 }

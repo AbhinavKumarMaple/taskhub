@@ -14,16 +14,18 @@ import type { EditorSnapshot } from "./controller";
 import { FRAME_GRIP_CLASS, minSizeOf, type CanvasEdge, type CanvasNode } from "./mapping";
 
 const EDITING = 1;
-const MARK = 2;
+const FADING = 2;
 const CHANGED = 4;
 const TARGET = 8;
 const CONNECTING = 16;
+const HOLDS_CHANGED = 32;
 
 /** What the editor's state says about one node, as one number, so a node is drawn again only when its own answer changes. */
 const flagsOf = (s: EditorSnapshot, id: string): number =>
   (s.editing?.id === id ? EDITING : 0) |
-  (s.marks.has(id) ? MARK : 0) |
+  (s.fading.has(id) ? FADING : 0) |
   (s.changed.has(id) ? CHANGED : 0) |
+  (s.changedFrames.has(id) ? HOLDS_CHANGED : 0) |
   (s.dropFrame === id || s.connecting?.over === id ? TARGET : 0) |
   (s.connecting ? CONNECTING : 0);
 
@@ -187,8 +189,9 @@ function ElementNodeInner({ id, data, selected, draggable, dragging }: NodeProps
   return (
     <div
       ref={box}
-      data-cv-mark={flags & MARK ? "" : undefined}
-      data-cv-new={flags & CHANGED ? "" : undefined}
+      data-cv-unseen={flags & (CHANGED | FADING) ? "" : undefined}
+      data-cv-seen={flags & FADING ? "" : undefined}
+      data-cv-unseen-in={flags & HOLDS_CHANGED ? "" : undefined}
       data-cv-over={flags & TARGET ? "" : undefined}
       data-cv-dragging={dragging ? "" : undefined}
       className="cv-node relative h-full w-full"
@@ -272,6 +275,8 @@ function ConnectorEdgeInner({ id, data, selected }: EdgeProps<CanvasEdge>) {
   const { ctrl, connectFrom } = useEditorEnv();
   const geometry = useContext(GeometryContext).get(id);
   const editing = useEditorState(ctrl, (s) => s.editing?.id === id);
+  // 0: seen. 1: not seen yet, the line glows. 2: seen a moment ago, the glow fades (8.18).
+  const unseen = useEditorState(ctrl, (s) => (s.fading.has(id) ? 2 : s.changed.has(id) ? 1 : 0));
   const el = data?.element;
   if (!geometry?.path || !el) return null;
   const ends = selected && !el.locked ? endsOf(geometry.path) : null;
@@ -279,7 +284,7 @@ function ConnectorEdgeInner({ id, data, selected }: EdgeProps<CanvasEdge>) {
     <>
       <path d={geometry.path} fill="none" className="cv-edge-hit" />
       {selected && <path d={geometry.path} fill="none" className="cv-edge-selected" />}
-      <ConnectorPath element={el} geometry={geometry} />
+      <ConnectorPath element={el} geometry={geometry} mark={unseen === 2 ? "seen" : unseen === 1 ? "unseen" : undefined} />
       {ends && (
         // Above the elements: an end sits on the border of the element it is attached to, which would cover a handle drawn with the line.
         <ViewportPortal>

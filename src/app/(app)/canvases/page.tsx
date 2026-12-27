@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { CanvasesView } from "@/components/canvas/canvases-view";
 import { SidebarCanvasFolders } from "@/components/shell/sidebar-folders";
-import { folderKey, folderProblem, NO_FOLDER, normalizeFolder } from "@/lib/canvas/folders";
+import { folderKey, folderProblem, NO_FOLDER, normalizeFolder, withFolderMarks } from "@/lib/canvas/folders";
 import { param } from "@/lib/nav";
 import { requireFocus } from "@/server/focus";
 import { getImageStorage, listCanvases, listCanvasFolders } from "@/server/service";
@@ -25,9 +25,13 @@ export default async function CanvasesPage({ searchParams }: PageProps<"/canvase
     // The figure is the total of every Space. With the other Spaces hidden it is left out.
     focus.locked ? null : getImageStorage(access),
   ]);
+  // The sidebar's folder rows show a dot for unseen changes (8.18), whatever this page is filtered to. One read of
+  // the focused Space's canvases covers them all: unfiltered, the list above already is that read.
+  const forMarks = !space ? [] : !archived && !q && folder === undefined ? canvases : await listCanvases(access, { spaces: focus.spaces });
+  const sidebarFolders = withFolderMarks(folders.map((f) => ({ name: f.name, canvases: f.canvases })), forMarks);
   return (
     <>
-      {space && <SidebarCanvasFolders spaceId={space} folders={folders.map((f) => ({ name: f.name, canvases: f.canvases }))} />}
+      {space && <SidebarCanvasFolders spaceId={space} folders={sidebarFolders} />}
       <CanvasesView
         canvases={canvases}
         folders={folders}

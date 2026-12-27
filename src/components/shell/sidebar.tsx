@@ -47,6 +47,7 @@ import { setSpaceLockAction } from "@/server/actions/focus-actions";
 import { useShell } from "./app-shell";
 import { CommandPalette, openPalette } from "./command-palette";
 import { sidebarIsDocked, toggleSidebar, useSidebarCollapsed } from "./sidebar-collapse";
+import { badgeFor, UnseenBadge, useSeenIndex } from "@/components/canvas/unseen-badge";
 import { useSidebarCanvasFolders } from "./sidebar-folders";
 import { useLockAcrossTabs, useSpaceFocus, writeSpaceCookie } from "./space-focus";
 
@@ -324,6 +325,7 @@ export function Sidebar({
   // Folders are listed only where they are used: on the Canvases pages of one focused Space.
   const pageFolders = useSidebarCanvasFolders(current?.id);
   const folders = pathname.startsWith("/canvases") ? pageFolders : [];
+  const seenIndex = useSeenIndex();
   const openFolder = pathname === "/canvases" ? sp.get("folder") : null;
   const folderIsOpen = openFolder !== null && folders.some((f) => sameFolder(openFolder, f.name));
   const [lockPending, startLock] = useTransition();
@@ -467,6 +469,8 @@ export function Sidebar({
                             <span className="flex-1 truncate" title={f.name}>
                               {f.name}
                             </span>
+                            {/* The dot alone: the number after it counts canvases, and two numbers in a row would read as one figure. */}
+                            <UnseenBadge variant="dot" badge={badgeFor(seenIndex, (f.marks ?? []).map(([id, elementSeq]) => ({ id, elementSeq })))} />
                             <span className="text-xs tabular-nums text-fg-subtle">{f.canvases}</span>
                           </Link>
                         </li>

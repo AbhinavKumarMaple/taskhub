@@ -78,3 +78,9 @@ export function panelShortcut(e: KeyLike): "outline" | "inspector" | null {
   if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return null;
   return e.code === "KeyO" ? "outline" : e.code === "KeyI" ? "inspector" : null;
 }
+
+/** Alt+N goes to the next unseen change and Alt+Shift+N to the previous one (8.18). Read from `code`, as above. */
+export function unseenShortcut(e: KeyLike): "next" | "previous" | null {
+  if (!e.altKey || e.ctrlKey || e.metaKey || e.code !== "KeyN") return null;
+  return e.shiftKey ? "previous" : "next";
+}

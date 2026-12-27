@@ -52,7 +52,7 @@ export type OutlineEditing = {
 
 /**
  * The outline panel (docs/canvas/SPEC.md 8.9): the canvas as a tree, frames first and "Loose" last,
- * with a text filter, a "Changed" filter, and the keys of a standard tree. In the static view it is
+ * with a text filter, a "Changed" filter for what this browser has not seen yet (8.18), and the keys of a standard tree. In the static view it is
  * single-select and Enter brings the element into view and moves focus to it. With `editing` it is
  * multi-select: Enter selects that element alone and focus stays in the tree, Space adds a row to the
  * selection or takes it out, Shift with Up and Down extends it, and each row has a checkbox and a
@@ -73,6 +73,7 @@ export function OutlinePanel({
   onExportFrame,
 }: {
   rows: readonly CanvasRow[];
+  /** The elements this browser has not seen yet. A row leaves the set, and loses its dot, when its element was looked at. */
   changed: ReadonlySet<string>;
   onlyChanged: boolean;
   onOnlyChanged: (on: boolean) => void;
@@ -211,6 +212,8 @@ export function OutlinePanel({
           <button
             type="button"
             aria-pressed={onlyChanged}
+            aria-label={changed.size > 0 ? `Changed, ${changed.size} unseen` : "Changed"}
+            title="Show only what you have not seen yet"
             onClick={() => onOnlyChanged(!onlyChanged)}
             className={cn(
               "inline-flex h-7 shrink-0 items-center gap-1 rounded-md border px-2 text-xs font-medium pointer-coarse:h-10",
@@ -226,7 +229,7 @@ export function OutlinePanel({
       <div ref={tree} role="tree" aria-label="Canvas outline" aria-multiselectable={editing ? true : undefined} onKeyDown={onKeyDown} className="min-h-0 flex-1 overflow-y-auto p-1">
         {visible.length === 0 && (
           <p className="px-2 py-3 text-xs text-fg-subtle">
-            {rows.length === 0 ? "Nothing on this canvas yet." : onlyChanged && !needle ? "Nothing changed since your last visit." : "No elements match."}
+            {rows.length === 0 ? "Nothing on this canvas yet." : onlyChanged && !needle ? "No unseen changes." : "No elements match."}
           </p>
         )}
         {visible.map((r, i) => {
@@ -304,7 +307,8 @@ export function OutlinePanel({
                 <>
                   <span aria-hidden className="size-1.5 shrink-0 rounded-full bg-accent" />
                   <span className="sr-only">
-                    changed since your last visit{by}
+                    {isChanged ? "unseen change" : "holds unseen changes"}
+                    {by}
                   </span>
                 </>
               )}

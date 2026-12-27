@@ -120,7 +120,16 @@ export function arrowHead(tip: Point, before: Point[]): string | null {
 }
 
 /** One connector as SVG: the line and its arrowheads. The label is HTML, see `ConnectorLabel`. */
-export function ConnectorPath({ element, geometry }: { element: ConnectorElement; geometry: ConnectorGeometry }) {
+export function ConnectorPath({
+  element,
+  geometry,
+  mark,
+}: {
+  element: ConnectorElement;
+  geometry: ConnectorGeometry;
+  /** The editor only: the line is unseen, or was seen a moment ago (8.18). The static view's script sets the same attributes itself. */
+  mark?: "unseen" | "seen";
+}) {
   if (!geometry.path) return null;
   const el = withDefaults(element);
   const stroke = (colorOf(el.color) ?? colorOf(DEFAULT_CONNECTOR_COLOR)!).border;
@@ -129,7 +138,10 @@ export function ConnectorPath({ element, geometry }: { element: ConnectorElement
   const end = arrow === "end" || arrow === "both" ? arrowHead(points[points.length - 1], points.slice(0, -1).reverse()) : null;
   const start = arrow === "start" || arrow === "both" ? arrowHead(points[0], points.slice(1)) : null;
   return (
-    <g stroke={stroke} fill="none">
+    // The page's script finds the line by this attribute, to ring a connector that is unseen (8.18).
+    <g stroke={stroke} fill="none" data-cv-line={element.id} data-cv-unseen={mark ? "" : undefined} data-cv-seen={mark === "seen" ? "" : undefined}>
+      {/* Shown by the page's style sheet while the connector is unseen. Without that sheet it draws nothing. */}
+      <path d={geometry.path} stroke="none" className="cv-line-halo" />
       <path d={geometry.path} strokeWidth={1.5} strokeDasharray={el.dash === true ? "6 4" : undefined} strokeLinejoin="round" />
       {end && <polygon points={end} fill={stroke} strokeWidth={1} strokeLinejoin="round" />}
       {start && <polygon points={start} fill={stroke} strokeWidth={1} strokeLinejoin="round" />}

@@ -28,6 +28,7 @@ import { pluralize } from "@/lib/format";
 import { canvasHref, withParams } from "@/lib/nav";
 import type { CanvasFolder, CanvasSummary, ImageStorage, SpaceRef } from "@/lib/types";
 import { FolderField } from "./folder-field";
+import { badgeFor, UnseenBadge, useSeenIndex } from "./unseen-badge";
 
 type Props = {
   canvases: CanvasSummary[];
@@ -111,6 +112,8 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
   const sp = useSearchParams();
   const { run, pending } = useActionRunner();
   const collapsed = useCollapsedFolders();
+  // What this browser has not seen on each canvas it has opened (8.18): a dot on the row, the folder and the Space.
+  const seenIndex = useSeenIndex();
   const canCreate = spaces.length > 0;
   const groups = useMemo(() => groupCanvases(canvases), [canvases]);
   // A filter shows what it found: no folder stays closed over a match.
@@ -178,6 +181,8 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
             <Link href={canvasHref(c.ref, selectedSpace)} className="min-w-0 truncate font-medium after:absolute after:inset-0 hover:text-accent" title={c.title}>
               {c.title}
             </Link>
+            {/* Above the row's link, which covers the whole row: the mark's tooltip stays reachable. */}
+            {!c.archivedAt && <UnseenBadge className="relative z-10" badge={badgeFor(seenIndex, [c])} />}
             {c.archivedAt && <ArchivedChip />}
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted @max-5xl:mt-1.5 @5xl:shrink-0 @5xl:flex-nowrap @5xl:gap-4">
@@ -264,6 +269,7 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
                   <SpaceDot color={g.space.color} />
                   <span className="min-w-0 truncate">{g.space.name}</span>
                   <span className="text-xs font-normal tabular-nums text-fg-subtle">{g.total}</span>
+                  {!archived && <UnseenBadge variant="pill" badge={badgeFor(seenIndex, g.folders.flatMap((f) => f.canvases))} />}
                 </h2>
               )}
               {hasFolders(g) || folder !== null
@@ -271,6 +277,7 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
                     <FolderSection
                       key={f.key}
                       folder={f}
+                      unseen={archived ? null : badgeFor(seenIndex, f.canvases)}
                       heading={selectedSpace ? "h2" : "h3"}
                       collapsed={!allOpen && collapsed.keys.has(f.key)}
                       onToggle={allOpen ? undefined : () => collapsed.toggle(f.key)}
@@ -333,6 +340,7 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
 /** One folder of a Space: a heading that opens and closes its list, and the folder's menu. */
 function FolderSection({
   folder,
+  unseen,
   heading: Heading,
   collapsed,
   onToggle,
@@ -340,6 +348,8 @@ function FolderSection({
   children,
 }: {
   folder: FolderGroup<CanvasSummary>;
+  /** The mark for what this browser has not seen in the folder's canvases. */
+  unseen: React.ComponentProps<typeof UnseenBadge>["badge"];
   heading: "h2" | "h3";
   collapsed: boolean;
   /** Left out while a filter keeps every folder open. */
@@ -354,6 +364,7 @@ function FolderSection({
       <Folder className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
       <span className={cn("min-w-0 truncate", !folder.name && "text-fg-muted")}>{name}</span>
       <span className="text-xs font-normal tabular-nums text-fg-subtle">{folder.canvases.length}</span>
+      <UnseenBadge variant="pill" badge={unseen} />
     </>
   );
   return (

@@ -48,23 +48,9 @@
   outline: calc(1.5px / var(--cv-zoom)) solid var(--accent);
   outline-offset: calc(1px / var(--cv-zoom));
 }
-.cv-editor .cv-node[data-cv-new] {
-  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
-  outline-offset: calc(3px / var(--cv-zoom));
-}
-.cv-editor .cv-node[data-cv-mark] {
-  outline: calc(2px / var(--cv-zoom)) solid var(--accent);
-  outline-offset: calc(3px / var(--cv-zoom));
-  animation: cv-mark 3s ease-out forwards;
-}
 .cv-editor .cv-node[data-cv-over] {
   outline: calc(2px / var(--cv-zoom)) solid var(--accent);
   outline-offset: 0;
-}
-@media (prefers-reduced-motion: reduce) {
-  .cv-editor .cv-node[data-cv-mark] {
-    animation: none;
-  }
 }
 
 /* The rectangle React Flow lays over a box selection would catch every click on the selected nodes. Each node shows its own outline instead. */

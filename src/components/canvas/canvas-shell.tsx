@@ -4,6 +4,9 @@ import {
   Archive,
   ArrowLeft,
   BarChart3,
+  CheckCheck,
+  ChevronLeft,
+  ChevronRight,
   Columns2,
   Download,
   Frame,
@@ -45,6 +48,7 @@ import { Kbd, Tooltip } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import type { Box, Point } from "@/lib/canvas/geometry";
+import { stepUnseen } from "@/lib/canvas/seen";
 import { canvasHref, href } from "@/lib/nav";
 import type { SpaceRef } from "@/lib/types";
 import type { CanvasHead, CanvasPageMode } from "./canvas-static";
@@ -54,7 +58,7 @@ import { AreaPicker } from "./export/area-picker";
 import { DEFAULT_EXPORT_PREFS, ExportDialog, type ExportPreset, type ExportPrefs } from "./export/export-dialog";
 import { GuestNameButton, GuestNameDialog, useGuestName } from "./guest-name";
 import { OutlinePanel, type OutlineEditing } from "./outline-panel";
-import { INSPECTOR_PREF_KEY, inspectorIsCollapsed, inspectorShows, OUTLINE_PREF_KEY, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref } from "./panel-logic";
+import { INSPECTOR_PREF_KEY, inspectorIsCollapsed, inspectorShows, OUTLINE_PREF_KEY, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref, unseenShortcut } from "./panel-logic";
 import { ShareDialog, type LinkCounts } from "./share-dialog";
 import { SidePanel } from "./side-panel";
 import { transportFor, type CanvasTransport, type ShareState, type TransportSpec } from "./transport";
@@ -278,15 +282,43 @@ function useLinkEnd(seconds: number | null | undefined, since: number): LinkEnd 
 const barButton = (pressed = false, className?: string) =>
   cn(buttonClass(pressed ? "secondary" : "ghost", "md", cn("pointer-coarse:h-10 pointer-coarse:min-w-10", pressed && "bg-surface-2 text-fg", className)));
 
-function ChangesChip({ count, onShow, onDismiss }: { count: number; onShow: () => void; onDismiss: () => void }) {
+/**
+ * "3 unseen changes" (8.18): what this browser has not looked at on this canvas. The count goes to
+ * the next one, the arrow before it to the previous one, and the double tick marks them all as seen,
+ * which the page lets the person undo.
+ */
+function UnseenChip({ count, onStep, onMarkAll }: { count: number; onStep: (dir: 1 | -1) => void; onMarkAll: () => void }) {
+  const side = "inline-flex h-full items-center hover:text-fg pointer-coarse:min-w-8 pointer-coarse:justify-center";
   return (
-    <span className="inline-flex h-6 shrink-0 items-center rounded-full bg-accent-soft text-xs font-medium text-accent-soft-fg pointer-coarse:h-10">
-      <button type="button" onClick={onShow} className="h-full rounded-l-full pr-1 pl-2.5 hover:underline">
-        {count} {count === 1 ? "change" : "changes"}
-        <span className="@max-7xl:sr-only"> since your last visit</span>
+    <span role="group" aria-label="Unseen changes" className="inline-flex h-6 shrink-0 items-center rounded-full bg-accent-soft text-xs font-medium text-accent-soft-fg pointer-coarse:h-10">
+      <button
+        type="button"
+        onClick={() => onStep(-1)}
+        aria-label="Previous unseen change"
+        aria-keyshortcuts="Alt+Shift+N"
+        title="Previous unseen change (Alt+Shift+N)"
+        className={cn(side, "rounded-l-full pr-0.5 pl-1.5")}
+      >
+        <ChevronLeft className="size-3.5" aria-hidden />
       </button>
-      <button type="button" onClick={onDismiss} aria-label="Dismiss the changes" className="inline-flex h-full items-center rounded-r-full pr-2 pl-1 hover:text-fg">
-        <X className="size-3" aria-hidden />
+      <button
+        type="button"
+        onClick={() => onStep(1)}
+        aria-keyshortcuts="Alt+N"
+        title="Next unseen change (Alt+N)"
+        className="inline-flex h-full items-center gap-0.5 px-0.5 hover:underline"
+      >
+        <span>
+          {count} unseen
+          <span className="@max-7xl:sr-only"> {count === 1 ? "change" : "changes"}</span>
+          <span className="sr-only">. Go to the next one</span>
+        </span>
+        {/* In a narrow bar the count alone is the way forward: the save status beside the chip needs the room. */}
+        <ChevronRight className="size-3.5 @max-7xl:hidden" aria-hidden />
+      </button>
+      <span aria-hidden className="mx-0.5 h-3 w-px bg-current opacity-25 @max-7xl:hidden" />
+      <button type="button" onClick={onMarkAll} aria-label="Mark all as seen" title="Mark all as seen" className={cn(side, "rounded-r-full pr-2 pl-1")}>
+        <CheckCheck className="size-3.5" aria-hidden />
       </button>
     </span>
   );
@@ -318,6 +350,7 @@ const SHORTCUTS: [string, string][] = [
   ["Escape", "Close an image, a dialog or a panel"],
   ["F6, Shift+F6", "Move between the top bar, the outline and the canvas"],
   ["Alt+O", "Show or hide the outline"],
+  ["Alt+N, Alt+Shift+N", "Go to the next or the previous unseen change"],
   ["Outline: arrow keys, Home, End, letters", "Move through the tree. Enter goes to the element."],
   ["Outline: Shift+F10 on a frame", "Export that frame"],
   ["Cmd+Shift+E, Ctrl+Shift+E", "Export the whole canvas, a frame or an area"],
@@ -363,7 +396,7 @@ const EDGE_CLASS: Record<NonNullable<Arrival["offscreen"]>, string> = {
 
 /**
  * The client shell around a canvas (docs/canvas/SPEC.md 8.3): top bar, panels, zoom, polling and the
- * marks for what changed. The owner page and the share page both use it. It shows the static view the
+ * chip for what this browser has not seen yet. The owner page and the share page both use it. It shows the static view the
  * server rendered. The editor's parts are slots: the Read and Edit choice, the load state and the
  * places for the tool rail, the inspector and the save status are here for build unit 7.
  */
@@ -385,7 +418,8 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const [linkCounts, setLinkCounts] = useState<LinkCounts | null>(null);
   const counts = linkCounts ?? links ?? { active: 0, edit: 0 };
 
-  const view = useCanvasView(viewKey, canvas.seq);
+  // The lists of canvases show what is unseen here, for the owner's canvases only: a share page has no list.
+  const view = useCanvasView(viewKey, canvas.seq, { indexed: owner });
   const mounted = useMounted();
   const guest = useGuestName();
 
@@ -461,7 +495,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             showInspector: () => host.current.showInspector(),
             exportRequest: (ask) => host.current.exportRequest(ask),
           },
-          changed: () => viewStore.getSnapshot().changed,
+          seen: viewStore.seen,
         });
         setEditor((e) => ({ ...e, module, controller }));
       },
@@ -671,10 +705,29 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
     router.refresh();
   };
   const titleBox = useRef<HTMLDivElement>(null);
-  const showChanged = () => {
-    api.reveal([...changed]);
-    setOnlyChanged(true);
-    setOutlineSession(true);
+  /** The unseen element the chip or the keys went to last: the next step starts after it. */
+  const unseenAt = useRef<string | null>(null);
+  /** Goes to the next unseen element in reading order, or the previous one, and says which it is. */
+  const stepToUnseen = (dir: 1 | -1) => {
+    if (gone) return;
+    const id = stepUnseen(rows.map((row) => row.id), changed, unseenAt.current, dir);
+    const row = id === null ? undefined : rows.find((r) => r.id === id);
+    if (!row || !api.showUnseen(row.id)) return say("No unseen changes");
+    unseenAt.current = row.id;
+    say(`Unseen change: ${row.label}${row.by ? `, by ${row.by}` : ""}. ${changed.size} unseen in all.`);
+  };
+  const markAllSeen = () => {
+    const n = changed.size;
+    const undo = api.markAllSeen();
+    unseenAt.current = null;
+    say("All changes marked as seen");
+    // One press cleared every mark: it can be taken back while the toast shows.
+    if (undo && n > 0) {
+      toast.toast({
+        title: `${n} ${n === 1 ? "change" : "changes"} marked as seen`,
+        action: { label: "Undo", onAction: () => say(undo() ? "Marked as unseen again" : "The canvas has changed since. Nothing was undone.") },
+      });
+    }
   };
   /** The outline shown or hidden by hand: remembered while it sits beside the canvas. */
   const setOutline = (open: boolean) => {
@@ -729,9 +782,15 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const shell = useRef<HTMLDivElement>(null);
   const showInspectorToggle = wantsEditor && beside && !gone && !editor.failed;
   // Alt+O and Alt+I, from wherever the focus is, except where the key types a character.
-  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false, export: () => {} });
+  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false, export: () => {}, unseen: (() => {}) as (dir: 1 | -1) => void });
   useEffect(() => {
-    panelKeys.current = { outline: toggleOutline, inspector: () => setInspectorCollapsed(!inspectorCollapsed), hasInspector: showInspectorToggle, export: () => openExport() };
+    panelKeys.current = {
+      outline: toggleOutline,
+      inspector: () => setInspectorCollapsed(!inspectorCollapsed),
+      hasInspector: showInspectorToggle,
+      export: () => openExport(),
+      unseen: stepToUnseen,
+    };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -741,6 +800,15 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
         if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
         e.preventDefault();
         panelKeys.current.export();
+        return;
+      }
+      // Alt+N and Alt+Shift+N step through what is unseen (8.18), under the same rules.
+      const step = unseenShortcut(e);
+      if (step) {
+        if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
+        if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        e.preventDefault();
+        panelKeys.current.unseen(step === "next" ? 1 : -1);
         return;
       }
       const panel = panelShortcut(e);
@@ -799,7 +867,9 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
       : { label: "Archive", icon: <Archive />, onSelect: () => void setArchived(true) },
   ];
 
-  const chip = changed.size > 0 && !gone ? <ChangesChip count={changed.size} onShow={showChanged} onDismiss={api.dismissChanged} /> : null;
+  const chip = changed.size > 0 && !gone ? <UnseenChip count={changed.size} onStep={stepToUnseen} onMarkAll={markAllSeen} /> : null;
+  // The edge chip points at what arrived off screen and is still unseen. Once it was looked at, the chip goes.
+  const arrivedUnseen = arrival?.offscreen && !gone ? arrival.ids.filter((id) => changed.has(id)) : [];
   // A link that died while the page was open has no expiry left to state.
   const frozenLine =
     !owner && !gone && shareState?.frozen ? `Frozen copy${shareState.frozenAt ? ` from ${expiryText(shareState.frozenAt, mounted).replace(/,.*$/, "")}` : ""}` : null;
@@ -1108,11 +1178,13 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           )}
           {pickingArea && !gone && <AreaPicker toCanvas={toCanvas} onPick={endAreaPick} onCancel={() => endAreaPick(null)} />}
           {controller && editor.module && <editor.module.LostTexts controller={controller} />}
-          {arrival?.offscreen && !gone && (
+          {arrival?.offscreen && arrivedUnseen.length > 0 && (
             <button
               type="button"
               onClick={() => {
-                api.reveal(arrival.ids);
+                // One element is fitted and then counts as seen. Several are shown together, to be looked at one by one.
+                if (arrivedUnseen.length === 1) api.showUnseen(arrivedUnseen[0]);
+                else api.reveal(arrivedUnseen);
                 api.dismissArrival();
               }}
               className={cn(

@@ -493,6 +493,24 @@ const refersTo = (op: CanvasOp, ids: ReadonlySet<string>): boolean =>
   op.op === "set" && ((typeof op.id === "string" && ids.has(op.id)) || [op.frame, op.from, op.to].some((v) => typeof v === "string" && ids.has(v)));
 
 /**
+ * The seqs in a feed that are this tab's own writes although no answer has named them yet: the feed
+ * overtook the answer of the running request, or the answer was lost. A row under this tab's name
+ * for an id that request named is its own. The name alone never decides: two tabs, or two visitors
+ * of one link, can share it. A reset feed names nothing: nothing this tab holds vouches for its rows.
+ */
+export function landedIn(state: SyncState, feed: Feed, opts: { ownActor?: boolean } = {}): Set<number> {
+  const landed = new Set<number>();
+  if (feed.reset) return landed;
+  const mayHaveLanded = state.flight > 0 || state.failures > 0;
+  const sentIds = new Set(mayHaveLanded ? state.pending.slice(0, state.flight || state.pending.length).flatMap((p) => opIds(p.op)) : []);
+  for (const row of [...feed.elements, ...feed.removed]) {
+    const by = "by" in row ? row.by : row.updatedBy;
+    if (by === state.actor && (opts.ownActor === true || sentIds.has(row.id))) landed.add(row.seq);
+  }
+  return landed;
+}
+
+/**
  * A change feed answer arrived (9.4). `selected` holds the ids the person has selected, which decides
  * with `pending` and the holds whether a removal by someone else is worth a "Put back". `ownActor` is
  * set while this tab waits for a write it made outside the queue, a restore for one: rows under its
@@ -529,13 +547,7 @@ export function feedArrived(state: SyncState, feed: Feed, now: number, opts: { s
   // running, or bring a write whose answer was lost: then a row under this tab's name for an id that
   // request named is its own, and so is everything else of that `seq`, which the write changed with it.
   // The name alone never decides: two tabs, or two visitors of one link, can share it.
-  const mayHaveLanded = state.flight > 0 || state.failures > 0;
-  const sentIds = new Set(mayHaveLanded ? state.pending.slice(0, state.flight || state.pending.length).flatMap((p) => opIds(p.op)) : []);
-  const landed = new Set<number>();
-  for (const row of [...feed.elements, ...feed.removed]) {
-    const by = "by" in row ? row.by : row.updatedBy;
-    if (by === state.actor && (opts.ownActor === true || sentIds.has(row.id))) landed.add(row.seq);
-  }
+  const landed = landedIn(state, feed, opts);
   const own = (seq: number) => state.ownSeqs.has(seq) || landed.has(seq);
   const before = viewOf(release(state));
   const base = new Map(state.base);

@@ -39,6 +39,8 @@ export function SidePanel({
       id={id}
       aria-label={label}
       data-cv-region=""
+      // What floats over the canvas hides it: an unseen element under this panel is not in view (8.18).
+      data-cv-covers=""
       onKeyDown={(e) => {
         if (e.key !== "Escape" || e.defaultPrevented) return;
         e.preventDefault();

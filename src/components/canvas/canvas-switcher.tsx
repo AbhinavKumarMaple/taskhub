@@ -14,9 +14,10 @@ import { filterFolders, groupCanvases, NO_FOLDER_LABEL } from "@/lib/canvas/fold
 import { MAX_TITLE } from "@/lib/canvas/limits";
 import { canvasHref } from "@/lib/nav";
 import type { SpaceRef } from "@/lib/types";
+import { badgeFor, UnseenBadge, useSeenIndex, type SeenListed } from "./unseen-badge";
 
-/** What the switcher lists of a canvas. */
-export type SwitcherCanvas = { ref: string; title: string; folder: string };
+/** What the switcher lists of a canvas. With `id` and `elementSeq`, the row shows a dot when the canvas holds something this browser has not seen (8.18). */
+export type SwitcherCanvas = { ref: string; title: string; folder: string; id?: number; elementSeq?: number };
 
 export type CanvasSwitcherProps = {
   current: SwitcherCanvas;
@@ -43,6 +44,10 @@ export function CanvasSwitcher({ current, canvases, space, create, beforeLeave }
   const wrap = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   const listId = useId();
+  const seenIndex = useSeenIndex();
+  const listed = (c: SwitcherCanvas): SeenListed[] => (c.id !== undefined && c.elementSeq !== undefined ? [{ id: c.id, elementSeq: c.elementSeq }] : []);
+  // On the button: another canvas of this Space holds something unseen. The open one has its own chip in the bar.
+  const elsewhere = badgeFor(seenIndex, canvases.filter((c) => c.ref !== current.ref).flatMap(listed));
 
   const folders = useMemo(() => {
     // An archived canvas is not in the list the server sent: it still shows where it is.
@@ -132,9 +137,15 @@ export function CanvasSwitcher({ current, canvases, space, create, beforeLeave }
             setOpen(true);
           }
         }}
-        className={buttonClass("ghost", "md", "pointer-coarse:size-10 aria-expanded:bg-surface-2", true)}
+        className={buttonClass("ghost", "md", "relative pointer-coarse:size-10 aria-expanded:bg-surface-2", true)}
       >
         <ChevronsUpDown className="size-4" aria-hidden />
+        {elsewhere && (
+          <>
+            <span aria-hidden className="absolute top-1 right-1 size-1.5 rounded-full bg-accent" />
+            <span className="sr-only">, other canvases hold unseen changes</span>
+          </>
+        )}
       </button>
       {open && (
         <div
@@ -197,6 +208,7 @@ export function CanvasSwitcher({ current, canvases, space, create, beforeLeave }
                       <span className="min-w-0 flex-1 truncate" title={c.title}>
                         {c.title}
                       </span>
+                      {!here && <UnseenBadge badge={badgeFor(seenIndex, listed(c))} />}
                       {here && (
                         <>
                           <Check className="size-3.5 shrink-0 text-accent" aria-hidden />

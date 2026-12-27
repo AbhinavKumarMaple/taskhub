@@ -22,7 +22,7 @@ export function FrameBox({
   return (
     <div className="cv-hairline flex h-full w-full flex-col overflow-hidden rounded-lg bg-surface">
       <div
-        className="flex shrink-0 items-center gap-2 border-b border-border bg-surface-2 px-3"
+        className="cv-frame-head flex shrink-0 items-center gap-2 border-b border-border bg-surface-2 px-3"
         style={{ height: FRAME_HEADER, ...(color ? { backgroundColor: color.bg, borderBottomColor: color.border } : {}) }}
       >
         {semantics === "document" ? (

@@ -10,12 +10,14 @@ import type { ToastInput } from "@/components/ui/toast";
 import { estimateNoteHeight, imageDefaultSize } from "@/lib/canvas/estimate";
 import { absoluteBox, contentBounds, initialViewport, MAX_ZOOM, MIN_ZOOM, type Box, type Point, type Size, type Viewport } from "@/lib/canvas/geometry";
 import { generateId } from "@/lib/canvas/ids";
+import { ownIds, type SeenRow, type SeenView } from "@/lib/canvas/seen";
 import { DEFAULT_SHAPE_SIZE, DEFAULT_SIZE, FRAME_HEADER, GRID, GUEST_MAX_OPS_PER_BATCH, MAX_NOTE_TEXT, MAX_OPS_PER_BATCH, MIN_SIZE } from "@/lib/canvas/limits";
 import type { CanvasElement, CanvasOp, ChartProps, CompareSide, ImageElement, SetOp, ShapeName } from "@/lib/canvas/types";
 import type { CanvasPageMode } from "../canvas-static";
 import { hashTarget, ZOOM_STEPS, type Arrival, type CanvasRow, type ViewApi } from "../canvas-view";
 import { cut, elementLabel } from "../elements/labels";
 import type { GuestName } from "../guest-name";
+import { uncovered, type SeenFeeder, type SeenTracker } from "../seen-tracker";
 import { TransportError, type CanvasTransport } from "../transport";
 import { clipBounds, clipOf, parseClip, pasteOps, PASTE_STEP, type Clip } from "./clipboard";
 import { clampToFrame, createOp, recreateOps, type Elements } from "./local-ops";
@@ -58,6 +60,7 @@ import {
   nextBatch,
   opsFailed,
   opsSucceeded,
+  landedIn,
   ownWrite,
   pollDelay,
   pollInterval,
@@ -134,10 +137,13 @@ export type EditorSnapshot = {
   canRedo: boolean;
   zoom: number;
   rows: readonly CanvasRow[];
+  /** The elements this browser has not seen at their current state (8.18): ringed until they were looked at. */
   changed: ReadonlySet<string>;
+  /** Seen a moment ago: their ring is fading. */
+  fading: ReadonlySet<string>;
+  /** Frames that hold an unseen element: their title bar is tinted. */
+  changedFrames: ReadonlySet<string>;
   arrival: Arrival | null;
-  /** Elements someone else just changed: outlined for three seconds. */
-  marks: ReadonlySet<string>;
   notices: readonly RemovedNotice[];
   lostTexts: readonly LostText[];
   /** Set when the canvas or the link is gone. `unsent` counts the changes lost with it. */
@@ -183,11 +189,10 @@ export type EditorConfig = {
   /** The canvas ref on the owner page, the share id on an edit link: the `source` of a copy. */
   source: string;
   host: EditorHost;
-  /** The ids the static view had marked as changed since the last visit (8.18). */
-  changed: () => ReadonlySet<string>;
+  /** The page's tracker of what this browser has not seen (8.18). The static view feeds the same one. */
+  seen: SeenTracker;
 };
 
-const MARK_MS = 3000;
 const BURST_MS = 400;
 const EDGE_HINT_MS = 600;
 const NOTE_MAX_H = 800;
@@ -243,8 +248,9 @@ const EMPTY: EditorSnapshot = {
   zoom: 1,
   rows: [],
   changed: new Set(),
+  fading: new Set(),
+  changedFrames: new Set(),
   arrival: null,
-  marks: new Set(),
   notices: [],
   lostTexts: [],
   gone: null,
@@ -258,13 +264,23 @@ const EMPTY: EditorSnapshot = {
   title: "",
 };
 
-export class EditorController implements ViewApi {
+export class EditorController implements ViewApi, SeenFeeder {
   readonly guest: boolean;
   readonly source: string;
   private readonly transport: CanvasTransport;
   private readonly host: EditorHost;
   private readonly viewKey: string;
-  private readonly seenChanged: () => ReadonlySet<string>;
+  private readonly seen: SeenTracker;
+  /**
+   * The seqs of this tab's own writes: an element at one of them is not unseen (8.18). Only what an
+   * answer or the feed vouched for is in here, so a change nobody named is never taken as this tab's.
+   */
+  private mine = new Set<number>();
+  /** The seq of this tab's last save. */
+  private lastOwnSeq = 0;
+  /** True while this controller hands the tracker its elements: what the tracker publishes then is read right after. */
+  private feeding = false;
+  private seenOff: (() => void) | null = null;
 
   private sync: SyncState | null = null;
   private stacks: UndoStacks = EMPTY_STACKS;
@@ -311,7 +327,6 @@ export class EditorController implements ViewApi {
   private burst: { kind: "move" | "resize"; ids: string[]; timer: ReturnType<typeof setTimeout> } | null = null;
   private draft = "";
   private textCommit: TextCommit | null = null;
-  private markTimers = new Map<string, ReturnType<typeof setTimeout>>();
   private saveViewTimer: ReturnType<typeof setTimeout> | undefined;
   private hintTimer: ReturnType<typeof setTimeout> | undefined;
   private uploadKey = 1;
@@ -333,7 +348,7 @@ export class EditorController implements ViewApi {
     this.source = config.source;
     this.host = config.host;
     this.viewKey = config.viewKey;
-    this.seenChanged = config.changed;
+    this.seen = config.seen;
   }
 
   // ── The store ──────────────────────────────────────────────────────────────
@@ -374,22 +389,91 @@ export class EditorController implements ViewApi {
       else if (status === "saved" && (this.lastStatus === "retrying" || this.lastStatus === "offline")) this.host.say("Saved");
       this.lastStatus = status;
     }
-    const changed = elements === this.snap.elements ? this.snap.changed : new Set([...this.snap.changed].filter((id) => elements.has(id)));
+    this.noteOwn();
+    const fresh = elements !== this.snap.elements;
+    const rows = fresh ? outlineRows(elements) : this.snap.rows;
+    if (fresh || extra.ready) this.feedSeen(elements, rows);
+    const seen = this.seen.getSnapshot();
     this.set({
       elements,
       nodes: this.nodes,
       edges: this.edges,
       selected: this.selectedIds(),
-      rows: elements === this.snap.elements ? this.snap.rows : outlineRows(elements),
+      rows,
       status,
       unsaved: sync.pending.length > 0,
       canUndo: canUndo(this.stacks),
       canRedo: canRedo(this.stacks),
       notices: sync.notices,
-      changed: changed.size === this.snap.changed.size ? this.snap.changed : changed,
+      changed: seen.unseen,
+      fading: seen.fading,
+      changedFrames: seen.frames,
       title: sync.canvas.title,
       ...extra,
     });
+  }
+
+  /**
+   * Tells the tracker of what is unseen (8.18) the seqs this tab wrote. It runs after every answer,
+   * also once the page has let the editor go and the last saves are still being sent: the tracker
+   * needs no canvas on screen for it, and the lists then show no dot for the person's own edit.
+   */
+  private noteOwn(seqs: Iterable<number> = this.sync?.ownSeqs ?? []) {
+    // What the tracker publishes for these is read by the `refresh` that follows every answer.
+    const was = this.feeding;
+    this.feeding = true;
+    try {
+      for (const seq of seqs) {
+        if (this.mine.has(seq)) continue;
+        this.mine.add(seq);
+        this.seen.ownSeq(seq);
+      }
+    } finally {
+      this.feeding = was;
+    }
+  }
+
+  /**
+   * Hands the tracker of what is unseen (8.18) every element as it is drawn now, in canvas
+   * coordinates. An element at a seq this tab wrote is its own. Everything else that rose is
+   * someone's change, whether the feed announced it or not.
+   */
+  private feedSeen(elements: Elements, rows: readonly CanvasRow[]) {
+    const sync = this.sync;
+    // Until the editor is on the page the static view is what the person looks at, and it feeds the tracker.
+    if (!sync || !this.rf) return;
+    // The rows are measured from the top left of the content, and the viewport from the canvas's own origin.
+    const bounds = contentBounds([...elements.values()]);
+    const ox = bounds?.x ?? 0;
+    const oy = bounds?.y ?? 0;
+    const seenRows: SeenRow[] = rows.map((row) => ({ id: row.id, kind: row.kind, frame: row.frame, seq: row.seq, box: { x: row.box.x + ox, y: row.box.y + oy, w: row.box.w, h: row.box.h } }));
+    // An element held for a gesture is drawn as it was, while `since` may already be past someone's
+    // change to it. The list is complete only up to just before that change.
+    let seq = sync.since;
+    for (const [id, copy] of sync.held) {
+      const now = sync.base.get(id);
+      if (now && now.seq > copy.seq) seq = Math.min(seq, now.seq - 1);
+    }
+    this.feeding = true;
+    try {
+      this.seen.elements(this, seenRows, { seq, known: Math.max(sync.since, this.lastOwnSeq) }, ownIds(seenRows, this.mine));
+    } finally {
+      this.feeding = false;
+    }
+  }
+
+  /** The part of the canvas on screen and the zoom, for the tracker of what is unseen. */
+  seenView(): SeenView | null {
+    const v = this.rf?.getViewport();
+    const root = this.root;
+    if (!v || !root || !v.zoom) return null;
+    // What a panel floating over the canvas covers is not on screen.
+    const area = root.getBoundingClientRect();
+    const free = uncovered({ left: area.left + root.clientLeft, top: area.top + root.clientTop, width: root.clientWidth, height: root.clientHeight });
+    if (free.w <= 0 || free.h <= 0) return null;
+    const left = free.x - area.left - root.clientLeft;
+    const top = free.y - area.top - root.clientTop;
+    return { box: { x: (left - v.x) / v.zoom, y: (top - v.y) / v.zoom, w: free.w / v.zoom, h: free.h / v.zoom }, zoom: v.zoom };
   }
 
   private selectedIds(): string[] {
@@ -407,17 +491,14 @@ export class EditorController implements ViewApi {
     const onVisible = () => {
       const before = { ...this.clock(), visible: this.wasVisible };
       this.wasVisible = document.visibilityState === "visible";
-      if (!this.wasVisible) {
-        clearTimeout(this.pollTimer);
-        this.saveSeen();
-      } else if (pollsAtOnce(before, "visible")) void this.poll();
+      if (!this.wasVisible) clearTimeout(this.pollTimer);
+      else if (pollsAtOnce(before, "visible")) void this.poll();
       else this.schedulePoll();
     };
     const onOnline = () => this.online(true);
     const onOffline = () => this.online(false);
     const onKey = (e: KeyboardEvent) => this.modifier(e);
     const onBlur = () => this.modifier(null);
-    const onLeave = () => this.saveSeen();
     const onHash = () => this.openHash();
     const events = ["pointerdown", "pointermove", "keydown", "wheel", "touchstart"] as const;
     for (const name of events) window.addEventListener(name, onActivity, { passive: true });
@@ -429,9 +510,16 @@ export class EditorController implements ViewApi {
     window.addEventListener("keydown", onKey, true);
     window.addEventListener("keyup", onKey, true);
     window.addEventListener("blur", onBlur);
-    window.addEventListener("pagehide", onLeave);
     window.addEventListener("hashchange", onHash);
+    this.seenOff?.();
+    this.seenOff = this.seen.subscribe(() => {
+      if (this.feeding) return;
+      const seen = this.seen.getSnapshot();
+      this.set({ changed: seen.unseen, fading: seen.fading, changedFrames: seen.frames });
+    });
     this.cleanup = () => {
+      this.seenOff?.();
+      this.seenOff = null;
       window.removeEventListener("hashchange", onHash);
       for (const name of events) window.removeEventListener(name, onActivity);
       document.removeEventListener("scroll", onActivity, { capture: true });
@@ -441,7 +529,6 @@ export class EditorController implements ViewApi {
       window.removeEventListener("keydown", onKey, true);
       window.removeEventListener("keyup", onKey, true);
       window.removeEventListener("blur", onBlur);
-      window.removeEventListener("pagehide", onLeave);
     };
     if (this.sync) {
       this.schedulePoll();
@@ -456,7 +543,6 @@ export class EditorController implements ViewApi {
    */
   stop() {
     this.flushBurst();
-    this.saveSeen();
     this.stopped = true;
     clearTimeout(this.pollTimer);
     clearTimeout(this.startTimer);
@@ -521,8 +607,7 @@ export class EditorController implements ViewApi {
       const elements = viewOf(this.sync);
       const bounds = contentBounds([...elements.values()]);
       if (bounds) this.dots = { x: bounds.x, y: bounds.y };
-      const changed = new Set([...this.seenChanged()].filter((id) => elements.has(id)));
-      this.refresh({ ready: true, changed });
+      this.refresh({ ready: true });
       if (!this.stopped) this.schedulePoll();
     } catch (e) {
       this.started = false;
@@ -540,10 +625,12 @@ export class EditorController implements ViewApi {
     this.rf = rf;
     this.root = root;
     this.flow = flow;
+    this.feedSeen(this.snap.elements, this.snap.rows);
     this.viewportChanged(rf.getViewport(), true);
   }
 
   detach() {
+    this.seen.release(this);
     this.rf = null;
     this.root = null;
     this.flow = null;
@@ -611,6 +698,10 @@ export class EditorController implements ViewApi {
     try {
       const feed = await this.transport.changes(this.sync.since);
       if (!this.sync) return;
+      // The server's numbers started again: the seqs this tab wrote under the old ones name nothing now.
+      if (feed.reset && this.sync.since > feed.seq) this.mine.clear();
+      this.noteOwn();
+      this.noteOwn(landedIn(this.sync, feed, { ownActor: Date.now() < this.ownUntil }));
       const out = feedArrived(this.sync, feed, Date.now(), { selected: new Set(this.selectedIds()), ownActor: Date.now() < this.ownUntil });
       this.sync = out.state;
       this.handle(out.effects);
@@ -668,6 +759,7 @@ export class EditorController implements ViewApi {
       (response) => {
         if (!this.sync) return;
         const out = opsSucceeded(this.sync, response);
+        this.lastOwnSeq = Math.max(this.lastOwnSeq, response.seq);
         this.sync = out.state;
         this.handle(out.effects);
         this.laidOut(actions, response.created.length + response.updated.length + response.removed.length > 0, first);
@@ -764,21 +856,6 @@ export class EditorController implements ViewApi {
 
   private arrived(by: string, ids: string[], removed: string[]) {
     const elements = this.view;
-    const marks = new Set(this.snap.marks);
-    for (const id of ids) {
-      if (elements.get(id)?.kind === "connector") continue;
-      marks.add(id);
-      clearTimeout(this.markTimers.get(id));
-      this.markTimers.set(
-        id,
-        setTimeout(() => {
-          this.markTimers.delete(id);
-          const next = new Set(this.snap.marks);
-          next.delete(id);
-          this.set({ marks: next });
-        }, MARK_MS),
-      );
-    }
     const frames = new Set(ids.map((id) => elements.get(id)).map((el) => (!el ? null : el.kind === "frame" ? el.id : el.frame)));
     const only = frames.size === 1 ? [...frames][0] : null;
     const frame = only === null ? undefined : elements.get(only);
@@ -792,7 +869,7 @@ export class EditorController implements ViewApi {
       offscreen = Math.abs(dx) > Math.abs(dy) ? (dx > 0 ? "right" : "left") : dy > 0 ? "bottom" : "top";
     }
     const all = ids.length ? ids : removed;
-    this.set({ marks, arrival: { by, ids: all, frameLabel: frame?.kind === "frame" ? cut(frame.title) : null, at: Date.now(), offscreen } });
+    this.set({ arrival: { by, ids: all, frameLabel: frame?.kind === "frame" ? cut(frame.title) : null, at: Date.now(), offscreen } });
   }
 
   // ── One action of the person ───────────────────────────────────────────────
@@ -873,6 +950,7 @@ export class EditorController implements ViewApi {
   /** A version was restored from this tab, as the write `seq`: both undo lists are cleared (8.12), and the canvas is read again. */
   restored(seq: number) {
     this.stacks = clearStacks();
+    this.lastOwnSeq = Math.max(this.lastOwnSeq, seq);
     if (this.sync) this.sync = ownWrite(this.sync, seq);
     this.refresh();
     void this.poll();
@@ -1067,6 +1145,7 @@ export class EditorController implements ViewApi {
       root.toggleAttribute("data-cv-far", v.zoom < 0.5);
     }
     if (Math.abs(v.zoom - this.snap.zoom) > 0.0005) this.set({ zoom: v.zoom });
+    this.seen.moved(this);
     if (!end) return;
     clearTimeout(this.saveViewTimer);
     this.saveViewTimer = setTimeout(() => write(`canvas.view.${this.viewKey}`, JSON.stringify(this.rf?.getViewport() ?? v)), 300);
@@ -1083,6 +1162,7 @@ export class EditorController implements ViewApi {
   areaResized(width: number) {
     const was = this.areaWidth;
     this.areaWidth = width;
+    this.seen.moved(this);
     const v = this.rf?.getViewport();
     if (was === null || width >= was || !v || this.drag || this.burst) return;
     const box = unionOf(this.snap.selected.map((id) => this.boxOf(id)).filter((b): b is Box => b !== null));
@@ -1092,10 +1172,6 @@ export class EditorController implements ViewApi {
     // Never further than its left edge allows, and nothing that was out of view before is chased.
     const dx = Math.min(over, left - VIEW_MARGIN);
     if (over > 0 && dx > 0 && left < was) this.setView({ x: v.x - dx, y: v.y, zoom: v.zoom });
-  }
-
-  private saveSeen() {
-    if (this.sync && this.sync.since > 0) write(`canvas.seen.${this.viewKey}`, String(this.sync.since));
   }
 
   private setZoom(zoom: number) {
@@ -1206,10 +1282,17 @@ export class EditorController implements ViewApi {
     else this.reveal([el.id]);
   };
 
-  dismissChanged = () => {
-    this.saveSeen();
-    this.set({ changed: new Set() });
+  /** Goes to one unseen element without selecting it. The tracker then takes it as seen after the dwell, at whatever zoom the fit gave. */
+  showUnseen = (id: string) => {
+    if (!this.view.has(id)) return false;
+    this.seen.pointAt(id);
+    this.bringIntoView(id, true);
+    // React Flow pans by itself to a node that takes the focus while it is off screen, which would stop this move half way. Focus follows once the view has arrived.
+    setTimeout(() => this.focusDom(id), reducedMotion() ? 30 : 220);
+    return true;
   };
+
+  markAllSeen = () => this.seen.markAll();
 
   dismissArrival = () => this.set({ arrival: null });
 

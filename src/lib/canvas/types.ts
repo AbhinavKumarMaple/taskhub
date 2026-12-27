@@ -358,6 +358,8 @@ export type CanvasSummary = {
   /** The folder inside the Space, or "" for none. */
   folder: string;
   seq: number;
+  /** The highest seq of a live element, 0 for an empty canvas. Unlike `seq` it does not move for a new title, an archive or a removal. */
+  elementSeq: number;
   frameCount: number;
   elementCount: number;
   activeLinks: number;

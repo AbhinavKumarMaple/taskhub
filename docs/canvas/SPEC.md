@@ -44,7 +44,7 @@ The frames of a canvas line up left to right in the order they were created, and
 
 Chat side: nothing extra. Each `compare` call adds or updates the frame for its task. A chat that wants to record a decision adds a note to its own frame.
 
-Owner side: the canvas opens on the frame that changed last, and a chip says how many things changed since the owner's last visit. The owner scrolls the frames, opens the Versions panel to see the canvas as it was before a large change, and sends a view link to a colleague. A frozen link shows the canvas exactly as it was when the link was made.
+Owner side: the canvas opens on the frame that changed last, and whatever changed that the owner has not looked at yet carries a ring until it was looked at (8.18). The owner scrolls the frames, opens the Versions panel to see the canvas as it was before a large change, and sends a view link to a colleague. A frozen link shows the canvas exactly as it was when the link was made.
 
 ## 2. Concepts and vocabulary
 
@@ -1178,10 +1178,12 @@ Canvas summary:
 ```json
 {"id": 3, "ref": "CV-3", "space": {"id": "sp_abcdefghij", "name": "Shop", "color": "blue"},
  "title": "Shop UI changes", "description": "Before and after of every UI change", "folder": "Before and after",
- "seq": 43, "frameCount": 3, "elementCount": 14, "activeLinks": 1,
+ "seq": 43, "elementSeq": 41, "frameCount": 3, "elementCount": 14, "activeLinks": 1,
  "createdBy": "claude:shop", "updatedBy": "owner",
  "createdAt": "2026-12-20T08:00:00.000Z", "updatedAt": "2026-12-24T10:15:00.000Z", "archivedAt": null}
 ```
+
+`elementSeq` is the highest `seq` of a live element, 0 for an empty canvas. `seq` also moves for a new title or description, an archive, a restore and a removal, which leave nothing new to look at. The lists use `elementSeq` for the dot of 8.18.
 
 `GET /canvases/{ref}` adds:
 
@@ -1714,6 +1716,7 @@ Grouping (`groupCanvases` in `src/lib/canvas/folders.ts`):
 - New canvas dialog: title, description, a Space picker when "All Spaces" is selected, and the folder.
 - Empty state: "No canvases yet. A canvas holds before and after screenshots, flowcharts and notes for a project. Create one, or ask a chat to post to it." with the "New canvas" button.
 - Loading: `loading.tsx` with still blocks that pulse, as on other list pages.
+- A canvas that holds changes this browser has not seen shows a dot and their number after its title, and so do its folder heading, its Space heading and its folder row in the sidebar, see 8.18.
 - The Archive page gains a "Canvases" tab with Restore and Delete forever, using the existing `ArchiveList`. `ArchiveKind` in `lists-actions.ts` gains `canvas` with its own branches. Today the `else` branch of both actions falls through to the milestone functions, so a new kind without a branch would restore or delete a milestone.
 
 Sidebar. While one Space is focused and a Canvases page is open, the Space's folders are listed under the Canvases entry, each with its count, and each opens `/canvases?folder=<name>`. The open folder is the highlighted row. They are hidden on the icon rail, where a row has only an icon, and on every other page, so the navigation stays fourteen rows long. The layout cannot know the focused Space (a layout has no search params), so it sends no folders. Each Canvases page, which does know, hands the focused Space's folders to the sidebar (`src/components/shell/sidebar-folders.tsx`), so the folder names of another Space are never sent.
@@ -1724,7 +1727,7 @@ The page is full bleed, using the `-m-6` pattern. The server component calls `re
 
 Layout:
 
-- Top bar, 48 px. Left to right: back link to the list, the folder name when the canvas is in one (wide bars only), the title, the canvas switcher (below), the ref chip, the Space chip, the save status, the "changes since your last visit" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Export, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`. "Export" opens the dialog of 8.19.
+- Top bar, 48 px. Left to right: back link to the list, the folder name when the canvas is in one (wide bars only), the title, the canvas switcher (below), the ref chip, the Space chip, the save status, the "3 unseen changes" chip of 8.18, a spacer, the Read and Edit control, the Outline button, the Inspector button (editor only, from 1024 px), the Versions button, the Share button, the zoom control, and a menu with Rename, Copy link to canvas, Export, Tidy frames, Shortcuts and Archive. "Tidy frames" sends `{"op":"layout"}`. "Export" opens the dialog of 8.19.
 - The Share button shows the number of active links and reads "Shared, can edit" when one of them is an edit link. Its accessible name is "Share, 2 active links, 1 can edit". The owner can see at a glance that the canvas is public.
 - Tool rail on the left, 44 px wide, editor only.
 - The canvas fills the rest. It has a dotted background made from `--border`.
@@ -1740,6 +1743,7 @@ Canvas switcher (`src/components/canvas/canvas-switcher.tsx`). A button beside t
 - Before leaving, the page waits for a save that is on its way, as the Read and Edit control does. With changes still unsaved it stays and says so.
 - It works the same in Read and in Edit, and for an archived canvas, which is listed as the open one. The version preview and the share page do not have it: `CanvasShell` renders it only with the owner page's `switcher` and `actions` props.
 - The list is what the server sent with the page. A canvas made elsewhere since then shows after the next load.
+- A row shows the dot of 8.18 when its canvas holds unseen changes, and the button itself carries a dot when any other canvas of the Space does.
 
 Panels are never modal. `src/components/canvas/side-panel.tsx` is a non-modal `<aside aria-label>` with a Close button, no backdrop and no focus trap. The existing `Sheet` is a native modal dialog that makes the page behind it inert, so a panel in it could not select or show elements.
 
@@ -1753,7 +1757,7 @@ Collapsing the panels. Both panels can be put away, and the browser remembers it
 - The Outline button and the Inspector button in the top bar are toggles with `aria-pressed`, `aria-expanded` and a tooltip that names the shortcut. Alt+O toggles the outline and Alt+I the inspector, from anywhere on the page except a text field or an open dialog. Cmd/Ctrl+B belongs to the app's main sidebar.
 - The outline's state is kept in `localStorage` under `canvas.outline` and the inspector's under `canvas.inspector`, as `open` or `closed`. One value per browser, for every canvas and share link. With nothing stored, the outline is open and the inspector opens on selection from 1280 px, and both are collapsed below. A page reads the two values once, when it loads, and then follows only its own toggles: collapsing a panel in one tab does not move the canvas in another tab that is already open.
 - The server and the first client render know neither the width nor the stored value, so both panels render closed first. A closed panel never flashes open on load.
-- The outline's toggle, its Close button, Escape and Alt+O store the choice while the panel sits beside the canvas. Below 1024 px a choice holds for that page only, and the outline starts closed there whatever is stored. What the page opens or closes by itself is not stored either: the "changes since your last visit" chip opening the outline, Details closing it below 1024 px, Enter on a row closing the drawer below 768 px.
+- The outline's toggle, its Close button, Escape and Alt+O store the choice while the panel sits beside the canvas. Below 1024 px a choice holds for that page only, and the outline starts closed there whatever is stored. What the page opens or closes by itself is not stored either: Details closing it below 1024 px, Enter on a row closing the drawer below 768 px.
 - A collapsed inspector does not open on selection, so selecting an element does not move the canvas. Its top bar button and Alt+I bring it back, and it then opens for the current selection. With nothing selected the change is announced: "Inspector on. It opens when you select something."
 - Beside the canvas, the inspector's header button is "Collapse inspector" and does the same as the top bar button. Escape in the inspector still closes it for the current selection only.
 - Collapsed, the inspector still opens when it is asked for by name: Details in the selection toolbar, and a double click or Enter on a chart. It shows for that selection and its header button is Close. The stored choice does not change.
@@ -1797,11 +1801,11 @@ The lightbox opens with the image fitted to the window. Click, Enter or double-t
 
 Controls inside the scaled layer. All canvas content sits in a layer scaled by the zoom, so anything drawn in canvas pixels shrinks with it. The layer sets `--cv-zoom`.
 
-- Focus rings, selection outlines and the "changed" outline use `calc(2px / var(--cv-zoom))`, and hairlines `calc(1px / var(--cv-zoom))`, so they keep their size on screen.
+- Focus rings, selection outlines and the ring on unseen elements (8.18) use `calc(2px / var(--cv-zoom))`, and hairlines `calc(1px / var(--cv-zoom))`, so they keep their size on screen.
 - On-canvas controls (the compare switch, the slider handle, "Show data", "More", resize and connection handles) are scaled by 1 / zoom, so each hit area is at least 24 by 24 screen px with a pointer and 44 by 44 with touch.
 - Below 50 percent zoom the compare switch and "Show data" are hidden, and a tap or Enter on the element opens its dialog.
 
-Zoom, the lightbox and the saved view position come from one small client script, `canvas-view.tsx`. It also runs the polling of 9.1 and the "changes since your last visit" chip of 8.18.
+Zoom, the lightbox and the saved view position come from one small client script, `canvas-view.tsx`. It also runs the polling of 9.1 and draws the rings of 8.18 on the static view.
 
 ### 8.5 Editor: tools and creating things
 
@@ -2009,7 +2013,7 @@ The outline panel is the list form of the canvas. It is also the main route for 
 - Each row shows an icon for the kind, a label and a lock mark. The label is the title, text, label, alt text or chart title, cut at 60 characters. Connectors read "Cart to Card valid?, yes". A row with no text reads its kind and id: "Shape co-x1". A locked row adds "locked" to its name. One function builds these labels, and 10.7 uses it for node names.
 - In the editor each row has a checkbox for multi-select and a menu with the context menu's actions. Both are for pointer and touch. They carry `aria-hidden` and `tabindex="-1"`, because a standard tree cannot reach controls inside a row. The keyboard does the same work with the keys below.
 - Rows of a frame can be collapsed. Frames with more than 50 children start collapsed.
-- A filter field at the top narrows the tree by text, and a "Changed" filter shows what is new, see 8.18.
+- A filter field at the top narrows the tree by text, and a "Changed" filter shows what this browser has not seen yet, see 8.18.
 - A switch at the bottom, "Announce changes", turns the live announcements of 10.4 on and off. It is on by default.
 - At the top, a line with the result of the last chat write in this session: "claude:shop changed 3 elements in Checkout, 2 minutes ago". It is a button that fits those elements.
 - Under it, one row per element that someone else removed while this tab had it selected, pending or in edit: "Removed by claude:shop: co-valid. Put back". The row stays until dismissed or reload. It is the lasting home of the "Put back" action, see 8.13.
@@ -2064,7 +2068,7 @@ How the share page renders. The page reads its params and the database at reques
 
 What the share page shows:
 
-- Header: the canvas title, a badge "View only" or "Can edit", "Frozen copy from 24 Dec 2026" for a frozen link, "Link expires 31 Dec 2026, 10:00" in the visitor's time zone, the "changes since your last visit" chip, the Outline button, the zoom control and a theme switch. There is no Taskhub navigation and no link into the app.
+- Header: the canvas title, a badge "View only" or "Can edit", "Frozen copy from 24 Dec 2026" for a frozen link, "Link expires 31 Dec 2026, 10:00" in the visitor's time zone, the "3 unseen changes" chip of 8.18, the Outline button, the zoom control and a theme switch. There is no Taskhub navigation and no link into the app.
 - Body: the static view. On an edit link, when the rule of 8.14 holds, the editor loads over it as on the owner page, without the Versions and Share buttons, the Lock action, the Task fields and the Archive and Rename items.
 - The guest's name. The name dialog on an edit link opens with the first edit, not on load: "Your name, shown on what you add", with Save and Skip. The name is kept in `localStorage` under `taskhub.guestName` and sent as `X-Guest-Name`. Skipping it uses "Guest". The header then shows "Editing as Reviewer" as a button that opens the dialog again.
 - A `<noscript>` line says: "Live updates and zoom need JavaScript."
@@ -2161,14 +2165,76 @@ The owner asked for graphs by name, so the drawing is fixed here and not left to
 - Pie: slices start at 12 o'clock, clockwise, in data order, 2 px apart. Slices of 5 percent or more carry their label and share. The legend lists every label with its value. A pie takes at most 12 labels. With eight swatches, slices 9 to 12 reuse the first four colours, and the gap, the labels and the legend keep them apart.
 - Chart text is 12 px.
 
-### 8.18 Changes since the last visit
+### 8.18 Unseen changes
 
-The owner's main loop is: a chat posts, the owner opens the canvas later. The page marks what is new.
+The owner's main loop is: a chat posts, the owner opens the canvas later, or has it open and is looking somewhere else. The page marks each element the person has not looked at since it changed, and takes the mark away when they have. The heading was "Changes since the last visit": that kept one number per canvas and cleared every mark at once.
 
-- The page keeps the last `seq` it showed per canvas in `localStorage` under `canvas.seen.<canvas id or share id>`, written when the tab is hidden or closed.
-- On open, when elements have a higher `seq`, a chip shows next to the save status, or in the share page header: "7 changes since your last visit". Activating it fits those elements and filters the outline panel to "Changed".
-- Each such row and its frame carry a dot with the accessible text "changed since your last visit, by claude:shop". The marks clear when the chip is dismissed.
-- A change that arrives off screen while the page is open adds a chip at the nearest edge of the canvas, "Changed by claude:shop", which pans to it.
+**What is unseen.** An element of any kind (frame, note, shape, connector, image, compare, chart) is unseen when its `seq` is higher than the `seq` this browser last saw it at.
+
+- A change this browser made itself is never unseen. A write is this browser's own only when something vouches for it by its `seq`: the answer to a save that changed something, a row the feed brings under this tab's name for an element the running save named (the feed overtook the answer, or the answer was lost), a restore, Tidy frames. An element at such a `seq` is recorded as seen. Everything else that rose is someone's change, whether the feed announced it or not: after a feed that started over (`reset: true`, a tab that was away past the purge) nothing is taken as this tab's own, and a retry that is answered with another writer's later row leaves that row unseen. The editor's last saves still count after the page has let the editor go (typing into a note and pressing Back), so the lists show no dot for the person's own edit.
+- A removed element drops out. Its entry goes with it.
+- First open. A canvas this browser has never opened gets a baseline: its `seq` at that moment. Nothing that is already there lights up, and everything that changes afterwards does. A browser that still holds the old `canvas.seen.<key>` number starts from that number, so what was new before this change is still marked.
+- It is per browser, not per person. The owner's own edit from another computer shows as unseen here. No server table holds any of this, see "Where it is kept".
+
+**What counts as seen.** All of these, for one second without a break (`SEEN_DWELL_MS`):
+
+1. The tab is visible (`document.visibilityState`).
+2. At least 60 percent of the element's box is on screen. For an element larger than the screen, the element fills at least 60 percent of the screen.
+3. It can be read: the zoom is at least 50 percent for a note, a shape, a connector or a chart, and at least 25 percent for a frame, an image or a comparison, and the element is at least 20 px tall on screen (`SEEN_MIN_PX`; a one-line note is 44 px tall, so it counts at the 50 percent step). At 100 percent and above the height is not asked for.
+4. Nothing is drawn over it. While a dialog is open (an image, a comparison, Share, Export, Shortcuts, the command palette) nothing on the canvas is in view. The part of the canvas under a panel that floats over it (the outline below 1024 px, the bottom drawer below 768 px) is not on screen. A panel beside the canvas takes nothing away.
+
+A frame is seen when the frame itself meets this. Each child has to meet it on its own, with one exception: when at least 95 percent of the frame is on screen at 50 percent zoom or more, the whole frame is readable at once and all of its children count. An element that leaves the view before the second is up starts again, so panning past clears nothing. An element the page went to because the person asked (the chip, Alt+N, the edge chip for one element) is not judged by zoom: the page fitted it as large as it goes. That holds for the view the fit gave and no longer: it ends when the element leaves the screen, when the person zooms out from there, and when the move never brought the element on screen.
+
+**The highlight.** A 2 px ring in the accent colour, 5 px outside the element's box, with rounded corners, a soft glow on its inner side and a 12 px dot on its top right corner. The dot is the one the outline and the lists show, and it is what tells the ring from the selection outline, the drop target and the focus ring, which are plain blue lines too. A connector's line is drawn at least 2.5 px wide over a second, 7 px wide line in the accent colour at 35 percent. A frame that holds an unseen element has a soft accent tint on its title bar.
+
+- It is drawn by a pseudo-element, so nothing moves. The selection keeps its own thin outline at the element's edge, and both show together.
+- Every length is divided by the zoom: the ring is 2 px and the dot 12 px on screen at 10 percent as at 400.
+- Below 50 percent zoom the glow is left out: many rings are on screen then, each a few px large, and a blurred shadow would be drawn again for each at every step of a zoom. The connector's wider line is a plain stroke, not a filter, for the same reason.
+- A step to an unseen element (the chip, Alt+N) moves focus to it and does not add the outline a link target gets: that outline would stay after the ring has faded.
+- It is the same in Read mode, in the editor and on share pages, in both themes. An image or a comparison carries it on its box.
+- When an element has been seen, the ring fades for 3 seconds (`SEEN_FADE_MS`, ease-out) and is then removed. Only then is the element recorded as seen. Elements seen in the same look fade on one timer and are recorded together: one state, one drawing, one write.
+- A page that is left during the fade records it, and so does a tab that is hidden, closed or reloaded then (`visibilitychange`, `pagehide`): the element was looked at for the whole second.
+- With `prefers-reduced-motion: reduce` nothing animates: the ring stays for 600 ms after the second and then goes.
+- With forced colours, which drop shadows and backgrounds, the ring is a dashed 3 px outline in the system highlight colour, the frame's title bar gets a 2 px outline, and the connector's wider line is drawn solid in that colour. All three keep their size on screen.
+
+**While the page is open.** A change that arrives in view, with the tab visible, shows its ring for the second and the fade, about 4 seconds. One that arrives off screen, below the readable zoom or while the tab is hidden keeps its ring until it is looked at. An element that changes again while its ring fades is unseen again.
+
+**Finding them.**
+
+- A chip next to the save status, or in the share page header: "3 unseen changes" ("3 unseen" on a narrow bar). A press on the count goes to the next unseen element in reading order and fits it. The arrow before it, "Previous unseen change", goes back, so a pointer or a touch screen can step both ways. Its last part, a double tick, is "Mark all as seen". That clears every mark in one press, so a toast offers Undo: "3 changes marked as seen". Undo works in the tab that pressed it, until something was seen or changed since.
+- Alt+N goes to the next one and Alt+Shift+N to the previous one, from anywhere on the page except a text field or an open dialog. Each step moves focus to the element and is announced: "Unseen change: Card valid?, by claude:shop. 3 unseen in all." In the editor the element is not selected by the step.
+- The outline's "Changed" filter lists the unseen elements, with their count on the button. Each such row carries a dot with the accessible text "unseen change, by claude:shop", and its frame "holds unseen changes, by claude:shop". Rows leave the filter and lose the dot one by one, as their elements are seen.
+- A change that arrives off screen adds a chip at the nearest edge of the canvas, "Changed by claude:shop". It goes to what arrived and is still unseen, and it goes away once that was seen.
+- The announcements of 10.4 do not change.
+
+**On other screens.** The Canvases list, its folder and Space headings, the folder rows in the sidebar and the switcher on a canvas show a small accent dot on a canvas that holds unseen changes, with their number: "3", or "3+" when an element of the canvas has changed since this browser last read it, or the dot alone when only that is known. A folder and a Space heading show it as a pill after their count of canvases, "3 unseen" or "new", so the two numbers do not read as one. The sidebar's folder row shows the dot alone, for the same reason. The accessible text is "3 unseen changes", "3 unseen changes and more" or "new changes".
+
+- It is worked out in the browser from what the list already holds (each canvas's id and `elementSeq`, the highest `seq` of its live elements) and one `localStorage` entry. A list makes no request per canvas. The sidebar's folder rows get the id and `elementSeq` of their canvases from the page that hands the folders over.
+- The canvas's own `seq` is not used: it also moves for a new title, an archive, a restore and a removal. A canvas the person renamed from the list, or a chat renamed, shows no dot for that.
+- A canvas the server did not send has no mark: the lists already leave out every Space the focus or the lock hides.
+- A canvas this browser never opened has no mark. Its first open sets the baseline.
+- An archived canvas has no mark.
+
+**Where it is kept.** In `localStorage`, per browser, under `canvas.unseen.<canvas id>` on the owner page and `canvas.unseen.<share id>` on a share page:
+
+```json
+{"v": 1, "b": 120, "s": {"co-valid": 131, "t12-note": 140}, "o": [135]}
+```
+
+- `b` is the baseline: everything at or below it is seen. `s` holds the `seq` an element was seen at, only for elements above the baseline. `o` holds the `seq` of writes this browser made outside the editor.
+- After every change the state is made as small as it can be: the baseline rises to just under the oldest unseen element, or to the `seq` the element list is complete for when nothing is unseen, and entries at or below it, of removed elements, or of elements that changed since, are dropped. A canvas on which everything was seen stores one number.
+- A list that is behind forgets nothing: an entry above the `seq` the list is complete for stays although its element is not in the list. That is the kept page shown again right after an edit, and a second tab that has not polled yet. While the editor holds an element for a drag or a text edit, its list is complete only up to just before someone else's change to that element, so that change still rings on release.
+- At most 1,000 entries and 60,000 characters. Past that the baseline rises further and the oldest unseen elements count as seen. Nothing that was seen lights up again.
+- `canvas.unseen.index` holds, for each canvas of the owner, the highest `seq` this browser has read of it, the number of unseen elements then, and when it was last opened here in seconds: `{"3": [43, 2, 1798358287]}`. The lists read only this. At most 500 canvases: past that the ones opened longest ago go, and their state goes with them.
+- Nothing becomes seen and nothing is written while the tab is hidden. What happened meanwhile (a save of this tab that came back) is written when the tab shows again, or when the tab is closed (`pagehide`). At the moment a tab is hidden, what was already fading is recorded in one write.
+- Two tabs on one canvas agree: a `storage` event merges the other tab's state, and what either tab saw is seen in both.
+- When the store is full, the write first makes room: it removes the unseen states no index entry names (a canvas that was deleted, a share link, the old `canvas.seen` number), or when there are none the older half of the listed ones, and tries once more. A canvas whose state was removed starts from a new baseline at its next open: nothing lights up there.
+- When `localStorage` cannot be written at all (private mode) the state lives in memory for that page, and the next load starts from a new baseline.
+- A version's preview (8.10) tracks nothing. A restore from it is recorded as this browser's own write.
+
+Why not on the server: the state is "what this screen showed", it changes on every pan, and guests on share links have no account to hang it on. A server table would add a write per look and a route for guests, to gain only that a second computer agrees with the first.
+
+**How it is built.** The rules are pure functions in `src/lib/canvas/seen.ts`. `src/components/canvas/seen-tracker.ts` adds the clock, the tab's visibility and the storage, one tracker per page. The static view and the editor feed it the boxes of their elements, the part of the canvas nothing floats over, and tell it when the viewport moved. A check runs at most once per animation frame, only while something is unseen, and does arithmetic on the boxes of the unseen elements: no element is observed on its own, and no element is drawn again unless its own state changed. The editor's own writes come from `sync-logic.ts` (`ownSeqs`, `landedIn`).
 
 ### 8.19 Export
 
@@ -2290,7 +2356,7 @@ When a change feed response arrives:
 3. For each entry in `removed` that applies: the element leaves `base` and the screen. `pending` ops for it are dropped. If there were any, or the element was selected or being edited, a toast says "co-valid was removed by claude:shop" with a "Put back" action, and the same action stays as a row in the outline panel, see 8.9. Ops for a removed id that are already in flight are handled by the rule in 9.5.
 4. "Put back" sends a `set` with the kind and every field of the last local copy. On a frame it sends the frame, its children and their connectors from the last local copy in one batch, because reviving a frame does not revive its children. On a share page an image that the owner or a chat removed cannot be brought back, see 5.14, and the action then says "This image can no longer be added here."
 5. `reset: true` replaces `base` whole and keeps `pending`.
-6. Changes by others are shown with a static outline in the accent colour for 3 seconds, and reported once per poll to the live region and to the line at the top of the outline panel. A change off screen gets the edge chip of 8.18.
+6. Changes by others carry the ring of 8.18 until they were looked at, and are reported once per poll to the live region and to the line at the top of the outline panel. A change off screen gets the edge chip of 8.18.
 
 What the person sees on a conflict:
 
@@ -2361,6 +2427,7 @@ The full map is in 8.4 and 8.6. Points that matter here:
 - The compare slider is a native range input: arrow keys move it by 1, Page Up and Page Down by 10, Home and End to the ends. Its `aria-label` is "Show more of the after image" and its `aria-valuetext` reads "60 percent after".
 - Shortcuts that are single letters only act when focus is on the canvas, never while typing.
 - Shift+? lists every shortcut.
+- Alt+N and Alt+Shift+N step through the unseen changes of 8.18, and move focus to each.
 - Export needs no drag either: the dialog of 8.19 takes an area as four numbers.
 
 ### 10.4 Announcements
@@ -2379,7 +2446,7 @@ One polite live region per page, visually hidden.
 - Meaning never rests on colour alone. A connector's label says "yes" or "no". Chart series are told apart by name in the legend and in the table, and lines also differ by dash pattern.
 - The focus ring is the app's `--ring`, 2 px on screen, with an offset, on every focusable element, including elements on the canvas and the slider handle. Inside the scaled canvas layer the ring is divided by the zoom so it stays 2 px, and on-canvas controls keep a hit area of at least 24 px with a pointer and 44 px with touch, see 8.4.
 - A transparent image is drawn on a white backing in both themes, so dark strokes stay readable in dark mode, see 8.15.
-- With `prefers-reduced-motion: reduce`: zoom and fit change at once without animation, the editor's viewport does not animate to a selected element, and the 3-second mark on changed elements is a static outline. It never flashes in either setting.
+- With `prefers-reduced-motion: reduce`: zoom and fit change at once without animation, the editor's viewport does not animate to a selected element, and the ring on an unseen element does not fade: it stays for a short hold after the element was seen and then goes (8.18). It never flashes in either setting.
 
 ### 10.6 Alt text rules
 
@@ -2755,6 +2822,34 @@ Each row is a concrete situation and what must happen. The tests and manual chec
 | 239 | The switcher on a canvas page while All Spaces is shown | Only the canvases of that canvas's Space. |
 | 240 | A chat's create finds the canvas by title and names another folder | The existing canvas is returned in the folder it has. |
 
+### Unseen changes
+
+| # | Situation | Expected |
+|---|---|---|
+| 241 | A canvas with 300 elements is opened in a browser for the first time | No ring. The baseline is the canvas's `seq`. |
+| 242 | A chat changes a note that is on screen, with the tab visible | The ring shows, fades after one second for three seconds, and the note is then stored as seen |
+| 243 | A chat changes a note in a frame that is off screen | The ring, the chip, the outline dot and the edge chip stay until the note is looked at |
+| 244 | The person pans across an unseen element in half a second | It stays unseen |
+| 245 | The view is at 20 percent with unseen elements on screen | They stay unseen. "Mark all as seen" and Alt+N still work. |
+| 246 | A chat changes an element while the tab is hidden | Nothing is seen and nothing is written. The ring is there when the tab shows again. |
+| 247 | The owner moves a note in the editor and reloads | No ring on the note |
+| 248 | The same canvas is open in two tabs and one of them looks at a change | Its ring goes in the other tab too |
+| 249 | A chat changes an element whose ring is fading | It is unseen again |
+| 250 | An unseen element is removed | It leaves the count, and its entry leaves the stored state |
+| 251 | A chat posts to a canvas that is closed | The lists show a dot on the canvas, its folder and its Space. A canvas this browser never opened shows none. |
+| 252 | `localStorage` is full or blocked | A full store loses the unseen state of canvases that are gone or were opened longest ago, and the write is tried again. Blocked, the rings work for this page from memory. Nothing is thrown. |
+| 253 | A tab returns after 40 days and gets `reset: true`, in Edit mode | What changed meanwhile is unseen. Nothing is taken as this tab's own. |
+| 254 | The retry of a lost save is answered with another writer's later row | That row is unseen |
+| 255 | The person types into a note and presses Back before the save has answered | The save lands after the page is left and is recorded as their own: no dot in the list, no ring at the next open |
+| 256 | Edit to Read right after an edit, while the kept page is still the older one | No ring comes back on what was edited or already seen |
+| 257 | A change arrives in view while an image is open in the lightbox, or Share or Export is open | It stays unseen until the dialog is closed and it was then in view for a second |
+| 258 | A change sits under the outline floating over the canvas on a narrow screen | It stays unseen until it is moved out from under the panel, or the panel is closed |
+| 259 | The person steps to an unseen element with Alt+N and zooms out to everything before the second is up | The element stays unseen: the step's waiver of the zoom rule ended |
+| 260 | A chat or the owner renames a canvas, or archives and restores it | The lists show no dot for it: no element is newer than what this browser read |
+| 261 | Twenty unseen notes of one frame are seen in the same look | One fade, one drawing at its end and one write of the state |
+| 262 | "Mark all as seen" is pressed by mistake | The toast's Undo puts every mark back, in that tab, while nothing was seen or changed since |
+| 263 | The tab is closed or reloaded while a ring fades | The element is recorded as seen: the write happens on `pagehide` |
+
 ### Sync, editor and reading
 
 | # | Situation | Expected |
@@ -2790,7 +2885,7 @@ Each row is a concrete situation and what must happen. The tests and manual chec
 | 215 | With no mouse: N, then Enter, with a frame selected | A note of default size appears in that frame, selected, with its text in edit mode |
 | 216 | A HEIC photo is dropped on the canvas | Skipped with a message that names the file |
 | 217 | "Put back" on a frame that a chat removed | The frame, its children and their connectors return in one batch |
-| 218 | The owner opens a canvas where a chat posted seven elements since the last visit | A chip says "7 changes since your last visit". It fits them and filters the outline. |
+| 218 | The owner opens a canvas where a chat posted seven elements since the last visit | A chip says "7 unseen changes". Each of the seven carries a ring until it was looked at, see 241 to 252. |
 | 219 | A canvas of ten frames opens for the first time on a device | It opens on the most recently changed frame, between 50 and 100 percent |
 | 220 | A chat reads the outline of a 400-element canvas without `frame` | Frames only, with the line that says how to read one frame |
 | 221 | `outline?frame=t-12` on a canvas whose frame is `T-12` | One line: `frame t-12: not on this canvas. Frames: T-12, ...` |
@@ -2938,6 +3033,7 @@ Rules that keep the tests buildable and the work splittable:
 - `base`, `pending` and `view`. Merging of waiting ops, and the rule that keeps a remove and a create apart.
 - The `seq` guard for elements and removals, and `since` only moving forward [208].
 - Held elements during a gesture. `reset`.
+- Which seqs are this tab's own, for 8.18: a write that changed something, a feed that overtakes the answer, and neither a reset feed nor a retry answered with another writer's row [253, 254].
 - Failed saves: an error with `op` drops one action and resends the rest, at most 5 rounds, and an error without `op` sends each action alone [209].
 - Every op with `x` and `y` carries `frame` [152].
 - Retry safety [118, 119], a 401 that keeps `pending` [123], "Put back" for an element and for a frame [120, 217], and the notice when a text commit replaced someone else's change [228].
@@ -2985,6 +3081,20 @@ Rules that keep the tests buildable and the work splittable:
 - Names: trimming, case, the length limit and the reserved word [232, 233].
 - `groupCanvases`: by Space and then by folder, name order, No folder last, the given order inside a folder, two spellings as one folder.
 - `filterFolders` (the switcher's filter) and `folderNames` (the pickers).
+
+`src/lib/canvas/seen.test.ts`
+- What is unseen: the baseline of a first open, per-element marks, own writes by element and by `seq`, mark all [241, 247].
+- Whose change it was: only what is named as this browser's own, a feed that started over and a retry that brought another writer's row [253, 254].
+- The stored text: round trip, refusal of anything else, the old `canvas.seen` number as a baseline.
+- Compacting: the baseline under the oldest unseen element, dropped entries, a list that is behind, an element held for a gesture, the cap and the size limit [250, 256].
+- Merging the states of two tabs [248].
+- In view: the share on screen, elements larger than the screen, the zoom floors, the 20 px rule with a one-line note at 50 percent, the frame rule, the element the page went to by request and when its waiver ends [243, 245, 259].
+- The dwell: a full second, a pass that does not count, when the next one is due [242, 244].
+- Stepping forward and back through what is unseen, with wrap-around.
+- The index of the lists: round trip and the older form without a time, the cap with the canvases opened longest ago going first, what a full store drops, no mark for a canvas never opened, the count and the "more" mark from the newest element, no mark for a rename, sums for folders, wording [251, 252, 260].
+
+`src/components/canvas/panel-logic.test.ts`
+- Alt+N and Alt+Shift+N, and the keys they leave alone.
 
 `src/server/service/canvas-folders.test.ts`
 - Create, move and list by folder; one spelling per Space; a move leaves `seq` alone; archived canvases [230, 231, 234, 240].
@@ -3086,7 +3196,7 @@ Screens:
 
 Added checks:
 34. A transparent SVG with black strokes is readable in dark mode on the canvas, in the lightbox and on a share page [181].
-35. A canvas of ten frames opens on the most recently changed one. After a chat posts, the "changes since your last visit" chip appears and fits them [218].
+35. A canvas of ten frames opens on the most recently changed one. After a chat posts, the "unseen changes" chip appears and steps through them [218].
 36. A drag on a frame's body draws a selection box. A note dropped on a frame joins it. Cmd-drag takes a child out [213, 214].
 37. A toast with an action can be reached with Alt+T and stays 30 seconds.
 38. On an edit link, the banner shows ten minutes before the link ends, and text typed when it ends is offered for copying [210].
@@ -3094,6 +3204,8 @@ Added checks:
 40. Concurrency, against a real Postgres such as a Neon branch, because PGlite has one connection and cannot show lock bugs: 40 parallel ops batches from 4 actors on one canvas end with `seq` = start + 40, every field written is present, and no call answers 500. 10 parallel uploads of the same bytes give one asset row and no 500. 20 parallel uploads at 299 MB store only what fits [177]. An upload that reuses an old unused asset, run against a cleanup of the same Space, never leaves a dangling reference [183].
 41. Deploy steps: the firewall rate rule on `/share/*`, `/api/share/*` and `/_next/image` exists on the host. The `th` helper and the owner's instructions for chats carry the changes of appendix A.
 42. Export (8.19), in Chrome, Safari and Firefox: a PNG at 1x and 2x, an SVG and a PDF of the whole canvas, of one frame, of a selection with a connector between two of its elements, and of a dragged area, in the light and the dark theme and with each background. The PNG has the stated pixel size. The SVG opens in a browser and in a drawing program. The PDF is one page with text that can be selected. An uploaded SVG image and both sides of a comparison appear in all three. The same on a view link, where the page's CSP must not block the image fetches or the print view. The network panel shows no request for the export chunk before Export is pressed.
+
+43. Unseen changes (8.18), in Read mode, in the editor and on a view link, in both themes: a first open shows no ring [241]. A change in view fades after about a second and is stored as seen after the fade [242]. A change off screen, at 10 percent zoom, and one made while the tab is hidden keep their ring [243, 245, 246]. A quick pan across clears nothing [244]. The ring is 2 px on screen at 10 percent and at 400 with its dot on the top right corner, does not move anything, and shows beside the selection outline. An own edit shows no ring after a reload, after pressing Back right after typing, and after Edit to Read [247, 255, 256]. Two tabs agree [248]. Alt+N and Alt+Shift+N step, move focus and are announced, the chip's arrow steps back, a step leaves no outline behind once the ring has faded, and "Mark all as seen" clears the chip and offers Undo [262]. A change under an open dialog or under the floating outline stays unseen [257, 258]. A rename shows no dot in the lists [260]. With reduced motion nothing animates. The Canvases list, a folder heading, the sidebar's folder row and the switcher show the dot for a canvas with unseen changes and for one that changed while closed, and none for a canvas never opened [251]. On a canvas of 1,000 elements, all unseen, scrolling in Read mode and panning in the editor stay at the frame rate they have with nothing unseen. VoiceOver reads the outline dot as "unseen change, by ...".
 
 Build checks: `npx tsc --noEmit`, `npm run lint`, `npm test`, `npm run build` and `npm run smoke:canvas` all pass.
 
@@ -3134,6 +3246,8 @@ New:
 - `drizzle/0004_canvas.sql` and its snapshot, from `npm run db:generate -- --name canvas`
 - `src/lib/limits.ts` (the three existing image limits, no imports)
 - `src/lib/canvas/limits.ts`, `types.ts` (wire types, `Writer`, `upgradeElement`), `ids.ts` (the id pattern, generated ids, the guest id rule), `geometry.ts` (bounds, `connectorPath`, `initialViewport`, reading order), `estimate.ts` (text estimates), `chart.ts` (ticks, data text), `links.ts` (the canvas `urlTransform`), `colors.ts`, with `ids.test.ts`, `geometry.test.ts` and `chart.test.ts`
+- `src/lib/canvas/seen.ts` with `seen.test.ts` (8.18: the state of what is unseen, the in-view rules, the dwell, the lists' index)
+- `src/components/canvas/seen-tracker.ts` (8.18: one tracker per page) and `unseen-badge.tsx` (the dot on the lists)
 - `src/lib/canvas/export/`: `scope.ts`, `svg.ts`, `chart-svg.ts`, `text.ts`, `palette.ts`, `output.ts`, with `export.test.ts` (8.19)
 - `src/lib/shrink-image.ts`
 - `src/server/share-token.ts` and `src/server/share-origin.ts` (`shareOrigin`, `shareUrl`, `isShareHost`, `assertAppHost`), with `share-token.test.ts`
@@ -3322,4 +3436,4 @@ Gate results after build units 3 to 6, 25 Dec 2026. Measured on `npm run build` 
 - A redirect in `next.config.ts` runs before the proxy. The redirect of `/` to the board was there and answered on the share hostname too. It is now in `src/proxy.ts`.
 - The proxy matcher. The pattern left out every path that ends in a file extension, so `/share/<token>.png` reached the page and answered 200. It now leaves out only a file at the top level, which is where `/public` keeps its files.
 - An outline thinner than one CSS pixel is drawn one pixel wide, and the scale of the canvas layer then multiplies it. Hairlines (8.4) are therefore a `box-shadow`, which keeps one screen pixel at 200 and 400 percent. Focus and change outlines stay outlines: above 100 percent they are thicker than 2 px on screen, never thinner.
-- The app keeps a page it navigated away from and shows it again on the way back, with its client state. The view of 8.18 therefore counts every time the canvas comes back on screen as a visit: it stores the seen `seq` when it leaves the screen and reads it again when it returns.
+- The app keeps a page it navigated away from and shows it again on the way back, with its client state. The view of 8.18 therefore counts every time the canvas comes back on screen as a visit: it reads the stored state of what is unseen again when it returns, since another page of the same tab may have written it and a tab gets no `storage` event for its own writes.

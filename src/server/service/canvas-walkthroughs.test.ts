@@ -156,7 +156,7 @@ describe("1.3 visual track of change", () => {
     expect(canvas.frames.map((f) => [f.id, f.task])).toEqual([[task, task], [second.ref, second.ref]]);
     expect(canvas.frames[1].x).toBe(canvas.frames[0].x + canvas.frames[0].w + 80);
     expect(canvas.frames.every((f) => /^\d{4}-\d\d-\d\dT/.test(f.createdAt))).toBe(true);
-    // The canvas opens on the frame that changed last, and a chip counts what changed since the last visit.
+    // The canvas opens on the frame that changed last, and what changed since this browser last looked carries a ring (8.18).
     const newest = [...canvas.frames].sort((a, b) => b.seq - a.seq)[0];
     expect(newest.id).toBe(second.ref);
     const since = await svc.getChanges(OWNER, ref, lastSeen);

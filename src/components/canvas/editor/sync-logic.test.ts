@@ -8,6 +8,7 @@ import {
   feedArrived,
   feedFailed,
   hold,
+  landedIn,
   MAX_REFUSALS,
   nextBatch,
   opsFailed,
@@ -927,5 +928,44 @@ describe("polling schedule", () => {
     // The move that waited through the hour goes out.
     expect(send(r.state, hour).ops).toEqual([{ op: "set", id: "cart", frame: null, x: 640, y: 640 }]);
     expect(pollInterval({ now: hour, lastActivity: hour, lastChange: r.state.lastChange, visible: true })).toBe(2000);
+  });
+});
+
+describe("which seqs are this tab's own, for what is unseen (8.18)", () => {
+  const empty = (seq: number, elements: CanvasElement[]) => ({ seq, created: [], updated: [], removed: [], frames: [], warnings: [], version: null, elements });
+
+  it("a feed that starts over vouches for nothing: no row of it is this tab's own", () => {
+    // The tab was away past the purge: everything the chat changed in between comes as a whole new list.
+    const s = start([cart, valid], 12);
+    const reset = feed(310, [{ ...cart, seq: 200, updatedBy: "owner" }, { ...valid, seq: 300, updatedBy: "claude:shop" }], [], true);
+    expect([...landedIn(s, reset, { ownActor: true })]).toEqual([]);
+    const r = feedArrived(s, reset, T0);
+    expect(r.effects).toEqual([]);
+    expect([...r.state.ownSeqs]).toEqual([]);
+  });
+
+  it("the retry of a lost answer that brings another writer's row does not make that row this tab's own", () => {
+    let s = act(start([cart]), 1, [{ op: "set", id: "cart", label: "Mine" }]);
+    s = opsFailed(send(s).state, { status: 0 }, T0).state;
+    // The first try landed as 41. A chat then wrote the same element as 42. The retry changes nothing and answers with the current row.
+    const theirs = { ...cart, label: "Theirs", seq: 42, updatedBy: "claude:shop" };
+    s = opsSucceeded(send(s, s.retryAt).state, empty(42, [theirs])).state;
+    expect(s.base.get("cart")).toMatchObject({ seq: 42, label: "Theirs" });
+    expect(s.ownSeqs.has(42)).toBe(false);
+  });
+
+  it("a write that did change something is this tab's own by its seq", () => {
+    let s = act(start([cart]), 1, [{ op: "set", id: "cart", label: "Mine" }]);
+    s = opsSucceeded(send(s).state, answer(41, [{ ...cart, label: "Mine", updatedBy: "owner" }])).state;
+    expect([...s.ownSeqs]).toEqual([41]);
+  });
+
+  it("a feed that overtakes the answer names this tab's write, and nobody else's", () => {
+    let s = act(start([cart, valid]), 1, [{ op: "set", id: "cart", label: "Mine" }]);
+    s = send(s).state;
+    const overtaking = feed(42, [{ ...cart, label: "Mine", seq: 41, updatedBy: "owner" }, { ...valid, color: "red", seq: 42, updatedBy: "claude:shop" }]);
+    expect([...landedIn(s, overtaking)]).toEqual([41]);
+    // With nothing sent, a row under this tab's name is another tab's.
+    expect([...landedIn(start([cart, valid]), overtaking)]).toEqual([]);
   });
 });

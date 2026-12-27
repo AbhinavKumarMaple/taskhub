@@ -74,7 +74,7 @@ export function VersionPreview({ canvasRef, title, viewKey, archived, version, r
     if (!r) return;
     const report = restoreReport(canvasRef, id, r.restore);
     const undo = report.undo;
-    // The restore is this device's own write: the canvas page does not show it as changes since the last visit.
+    // The restore is this device's own write: the canvas page does not show what it changed as unseen (8.18).
     if (report.changed) view.store.sawOwnWrite(r.restore.seq);
     if (undoOf) router.refresh();
     else router.replace(current());

@@ -5,13 +5,15 @@ import { href } from "@/lib/nav";
 import { startTransition, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { initialViewport, MAX_ZOOM, MIN_ZOOM, type Box, type Point, type Size, type Viewport } from "@/lib/canvas/geometry";
 import { ID_PATTERN } from "@/lib/canvas/ids";
+import type { SeenView } from "@/lib/canvas/seen";
 import { ELEMENT_KINDS, isPersonActor, type ElementKind } from "@/lib/canvas/types";
 import { formatDay } from "./elements/shared";
+import { SeenTracker, uncovered, type SeenFeeder } from "./seen-tracker";
 import { TransportError, type CanvasTransport, type ShareState } from "./transport";
 
 /**
  * The script of the static view (docs/canvas/SPEC.md 8.4, 8.18 and 9.1): zoom, the saved view
- * position, the "changes since your last visit" marks and polling. The canvas itself is HTML from the
+ * position, the rings on what this browser has not seen yet and polling. The canvas itself is HTML from the
  * server. This file reads what it needs from that HTML's `data-` attributes, so no element travels to
  * the browser a second time as JSON.
  */
@@ -37,7 +39,7 @@ export type ViewSnapshot = {
   zoom: number;
   /** In reading order: each frame, then its children. */
   rows: readonly CanvasRow[];
-  /** The ids changed since the last visit to this canvas on this device. */
+  /** The ids this browser has not seen at their current state (8.18). */
   changed: ReadonlySet<string>;
   arrival: Arrival | null;
 };
@@ -55,7 +57,10 @@ export type ViewApi = {
   /** Brings one element to the centre and moves focus to it. False when it is not on the canvas. */
   focusElement(id: string): boolean;
   focusCanvas(): void;
-  dismissChanged(): void;
+  /** Goes to one unseen element, fitted so that it counts as seen after the dwell. False when it is not on the canvas. */
+  showUnseen(id: string): boolean;
+  /** "Mark all as seen". The answer takes it back, and says whether it still could. */
+  markAllSeen(): (() => boolean) | null;
   dismissArrival(): void;
 };
 
@@ -63,7 +68,6 @@ export const ZOOM_STEPS = [0.1, 0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4];
 /** Below this zoom the small controls on the canvas are hidden and an element opens its dialog instead. */
 const FAR_ZOOM = 0.5;
 const MIN_PAD = 24;
-const MARK_MS = 3000;
 /** A detach followed this soon by an attach is one visit: development mode runs every effect twice. */
 const REATTACH_MS = 1000;
 /** For this long after a visit starts, new content is the page settling (a kept copy, then the fresh one), not someone's change arriving. */
@@ -76,16 +80,6 @@ const numbers = (text: string | undefined, count: number): number[] | null => {
   return parts.length === count && parts.every(Number.isFinite) ? parts : null;
 };
 const isKind = (value: string | undefined): value is ElementKind => (ELEMENT_KINDS as readonly string[]).includes(value ?? "");
-
-function readNumber(key: string): number | null {
-  try {
-    const raw = localStorage.getItem(key);
-    const n = raw === null ? NaN : Number(raw);
-    return Number.isFinite(n) ? n : null;
-  } catch {
-    return null;
-  }
-}
 
 function readViewport(key: string): Viewport | null {
   try {
@@ -121,18 +115,20 @@ export function hashTarget(hash: string): { kind: "el" | "frame"; id: string } |
  * The view of one static canvas. It owns the zoom and the scroll position of the DOM it is attached
  * to and publishes what React needs to draw around the canvas.
  */
-class ViewStore implements ViewApi {
+class ViewStore implements ViewApi, SeenFeeder {
   private root: HTMLElement | null = null;
   private scroller: HTMLElement | null = null;
   private nodes = new Map<string, HTMLElement>();
+  /** The drawn line of each connector: its row in the HTML is a hidden list item. */
+  private lines = new Map<string, Element>();
   private byId = new Map<string, CanvasRow>();
   private origin: Point = { x: 0, y: 0 };
   private size: Size | null = null;
   private pad: Point = { x: MIN_PAD, y: MIN_PAD };
   private zoom = 1;
   private seq = 0;
-  /** The seq this device had seen when the page opened. Null on a first visit. */
-  private seen: number | null;
+  /** What this browser has not seen of the canvas. The editor of the same page feeds it too. */
+  readonly seen: SeenTracker;
   private target: HTMLElement | null = null;
   /** True once the person scrolled or zoomed. Until then a change of the area's size opens the first view again. */
   private touched = false;
@@ -151,17 +147,16 @@ class ViewStore implements ViewApi {
 
   /**
    * `preview` is the read-only page of a version (8.10): an old state of the canvas, on which nothing
-   * is new since the last visit, and which does not count as having seen the canvas.
+   * is unseen, and which does not count as having seen the canvas. `indexed` is the owner page: the
+   * lists of canvases then show what is unseen here.
    */
   constructor(
     private readonly viewKey: string,
-    private readonly preview = false,
+    preview = false,
+    indexed = false,
   ) {
-    this.seen = this.readSeen();
-  }
-
-  private readSeen(): number | null {
-    return this.preview || typeof window === "undefined" ? null : readNumber(`canvas.seen.${this.viewKey}`);
+    this.seen = new SeenTracker(viewKey, { disabled: preview, indexed });
+    this.seen.subscribe(() => this.drawSeen());
   }
 
   subscribe = (listener: () => void) => {
@@ -185,7 +180,7 @@ class ViewStore implements ViewApi {
     // back. Every time the canvas comes back on screen is a visit of its own.
     const now = Date.now();
     if (now - this.detachedAt > REATTACH_MS) {
-      this.seen = this.readSeen();
+      this.seen.resume();
       this.wasRead = false;
       this.touched = false;
       this.attachedAt = now;
@@ -204,24 +199,21 @@ class ViewStore implements ViewApi {
       const rect = scroller.getBoundingClientRect();
       this.setZoom(this.zoom * Math.exp(-e.deltaY * 0.01), { x: e.clientX - rect.left, y: e.clientY - rect.top });
     };
-    const onScroll = () => this.saveSoon();
+    const onScroll = () => {
+      this.saveSoon();
+      this.seen.moved(this);
+    };
     const onTouch = () => {
       this.touched = true;
     };
     const inputs = ["wheel", "pointerdown", "keydown", "touchstart"] as const;
     for (const name of inputs) scroller.addEventListener(name, onTouch, { passive: true });
-    const onHide = () => {
-      if (document.visibilityState === "hidden") this.saveSeen();
-    };
-    const onLeave = () => this.saveSeen();
     const resize = new ResizeObserver(() => this.measure());
     resize.observe(scroller);
     scroller.addEventListener("wheel", onWheel, { passive: false });
     scroller.addEventListener("scroll", onScroll, { passive: true });
     // A link pasted into the tab that already shows the canvas, or a link from one frame to another.
     const onHash = () => this.openHash();
-    document.addEventListener("visibilitychange", onHide);
-    window.addEventListener("pagehide", onLeave);
     window.addEventListener("hashchange", onHash);
     this.cleanup = () => {
       window.removeEventListener("hashchange", onHash);
@@ -229,21 +221,52 @@ class ViewStore implements ViewApi {
       scroller.removeEventListener("wheel", onWheel);
       scroller.removeEventListener("scroll", onScroll);
       for (const name of inputs) scroller.removeEventListener(name, onTouch);
-      document.removeEventListener("visibilitychange", onHide);
-      window.removeEventListener("pagehide", onLeave);
       clearTimeout(this.saveTimer);
     };
   }
 
   detach() {
-    // Leaving by a link inside the app fires neither `visibilitychange` nor `pagehide`.
-    this.saveSeen();
+    this.seen.release(this);
     this.detachedAt = Date.now();
     this.cleanup?.();
     this.cleanup = null;
     this.root = null;
     this.scroller = null;
     this.nodes.clear();
+    this.lines.clear();
+  }
+
+  /**
+   * The part of the content the person can see and the zoom, for the tracker of what is unseen.
+   * What a panel floating over the canvas covers is left out.
+   */
+  seenView(): SeenView | null {
+    const s = this.scroller;
+    if (!s) return null;
+    const area = s.getBoundingClientRect();
+    const free = uncovered({ left: area.left + s.clientLeft, top: area.top + s.clientTop, width: s.clientWidth, height: s.clientHeight });
+    if (free.w <= 0 || free.h <= 0) return null;
+    const left = free.x - area.left - s.clientLeft;
+    const top = free.y - area.top - s.clientTop;
+    return {
+      box: { x: (s.scrollLeft + left - this.pad.x) / this.zoom, y: (s.scrollTop + top - this.pad.y) / this.zoom, w: free.w / this.zoom, h: free.h / this.zoom },
+      zoom: this.zoom,
+    };
+  }
+
+  /** Draws what the tracker says: the ring on what is unseen, its fade, and the tint on a frame that holds something unseen. */
+  private drawSeen() {
+    const { unseen, fading, frames } = this.seen.getSnapshot();
+    for (const [id, node] of this.nodes) {
+      const kind = this.byId.get(id)?.kind;
+      const target = kind === "connector" ? this.lines.get(id) : node;
+      if (!target) continue;
+      const fade = fading.has(id);
+      target.toggleAttribute("data-cv-unseen", fade || unseen.has(id));
+      target.toggleAttribute("data-cv-seen", fade);
+      if (kind === "frame") node.toggleAttribute("data-cv-unseen-in", frames.has(id));
+    }
+    if (this.snapshot.changed !== unseen) this.publish({ changed: unseen });
   }
 
   /** Reads the elements from the server's HTML. Called again after every refresh. */
@@ -281,29 +304,33 @@ class ViewStore implements ViewApi {
       byId.set(row.id, row);
     }
 
+    const lines = new Map<string, Element>();
+    for (const line of root.querySelectorAll<SVGElement>("[data-cv-line]")) if (line.dataset.cvLine !== undefined) lines.set(line.dataset.cvLine, line);
+
     const previous = this.seq;
     const first = !this.wasRead;
     this.wasRead = true;
     this.nodes = nodes;
+    this.lines = lines;
     this.byId = byId;
     this.seq = Number(root.querySelector<HTMLElement>("[data-cv-static]")?.dataset.seq) || 0;
     // Content that grew to the left or the top moved the origin: keep what was on screen in place.
     if (before) this.apply(before);
 
-    // What is new since the last visit is settled while the page opens. Later changes arrive marked on their own.
-    const opening = first || Date.now() - this.attachedAt < SETTLE_MS;
-    const changed = new Set<string>();
-    if (!first) for (const id of this.snapshot.changed) if (byId.has(id)) changed.add(id);
-    if (opening && this.seen !== null) for (const row of rows) if (row.seq > this.seen) changed.add(row.id);
-    for (const [id, node] of nodes) if (byId.get(id)!.kind !== "connector") node.toggleAttribute("data-cv-new", changed.has(id));
+    // What this tab wrote itself is seen. Everything else is judged against what this browser has looked at (8.18).
+    const own = new Set(rows.filter((row) => row.seq === this.ownSeq).map((row) => row.id));
+    this.seen.elements(this, rows, { seq: this.seq }, own);
+    this.drawSeen();
 
+    // While the page opens, new content is the page settling. Later changes are announced as someone's.
+    const opening = first || Date.now() - this.attachedAt < SETTLE_MS;
     let arrival = first ? null : this.snapshot.arrival;
     if (!opening) {
       const arrived = rows.filter((row) => row.seq > previous && row.seq !== this.ownSeq);
       if (arrived.length) arrival = this.arrive(arrived);
     }
     this.localiseDays();
-    this.publish({ rows, changed, arrival });
+    this.publish({ rows, changed: this.seen.getSnapshot().unseen, arrival });
     // The first content of a canvas that was empty: there was no view to keep.
     if (!first && wasEmpty && this.size) this.open();
   }
@@ -326,15 +353,9 @@ class ViewStore implements ViewApi {
     this.ownSeq = seq;
   }
 
-  /** Marks what just arrived for three seconds and works out whether any of it is on screen. */
+  /** What just arrived, and whether any of it is on screen. Its ring comes from the tracker of what is unseen. */
   private arrive(arrived: CanvasRow[]): Arrival {
     const drawn = arrived.filter((row) => row.kind !== "connector");
-    for (const row of drawn) {
-      const node = this.nodes.get(row.id);
-      if (!node) continue;
-      node.setAttribute("data-cv-mark", "");
-      setTimeout(() => node.removeAttribute("data-cv-mark"), MARK_MS);
-    }
     const frames = new Set(arrived.map((row) => (row.kind === "frame" ? row.id : row.frame)));
     const only = frames.size === 1 ? [...frames][0] : null;
     const view = this.visible();
@@ -360,6 +381,7 @@ class ViewStore implements ViewApi {
     const root = this.root;
     if (!s || !root) return;
     const next = { x: Math.max(MIN_PAD, Math.round(s.clientWidth / 2)), y: Math.max(MIN_PAD, Math.round(s.clientHeight / 2)) };
+    this.seen.moved(this);
     if (next.x === this.pad.x && next.y === this.pad.y) return;
     const left = s.scrollLeft + next.x - this.pad.x;
     const top = s.scrollTop + next.y - this.pad.y;
@@ -396,6 +418,7 @@ class ViewStore implements ViewApi {
     s.scrollTop = this.pad.y - this.origin.y * this.zoom - v.y;
     if (this.snapshot.zoom !== this.zoom) this.publish({ zoom: this.zoom });
     this.saveSoon();
+    this.seen.moved(this);
   }
 
   /** A row's box in canvas coordinates. */
@@ -482,16 +505,12 @@ class ViewStore implements ViewApi {
     this.saveTimer = setTimeout(() => write(`canvas.view.${this.viewKey}`, JSON.stringify(this.viewport())), 300);
   }
 
-  private saveSeen() {
-    if (this.seq > 0 && !this.preview) write(`canvas.seen.${this.viewKey}`, String(this.seq));
-  }
-
   /**
    * This device made the write `seq` on a page that is about to be left: a restore from a version's
-   * preview. The canvas page that opens next then shows nothing of it as new since the last visit.
+   * preview. The canvas page that opens next then shows nothing of it as unseen.
    */
   sawOwnWrite(seq: number) {
-    write(`canvas.seen.${this.viewKey}`, String(seq));
+    this.seen.ownSeq(seq);
   }
 
   private setZoom(zoom: number, anchor?: Point) {
@@ -512,12 +531,13 @@ class ViewStore implements ViewApi {
     this.apply(initialViewport(null, this.area(), { target: this.canvasBox(box) }));
   }
 
-  private mark(id: string, focus: boolean) {
+  /** Marks the element a link or the outline went to, and moves focus to it. `quiet` moves focus only: a step to an unseen element has its own ring. */
+  private mark(id: string, focus: boolean, quiet = false) {
     const node = this.nodes.get(id);
     this.target?.removeAttribute("data-cv-target");
-    this.target = node ?? null;
+    this.target = quiet ? null : (node ?? null);
     if (!node) return;
-    node.setAttribute("data-cv-target", "");
+    if (!quiet) node.setAttribute("data-cv-target", "");
     if (focus) node.focus({ preventScroll: true });
   }
 
@@ -546,7 +566,9 @@ class ViewStore implements ViewApi {
     if (box) this.fit(box);
   };
 
-  focusElement = (id: string) => {
+  focusElement = (id: string) => this.goTo(id, false);
+
+  private goTo(id: string, quiet: boolean) {
     const row = this.byId.get(id);
     const s = this.scroller;
     if (!row || !s) return false;
@@ -557,18 +579,19 @@ class ViewStore implements ViewApi {
     const tooBig = box.w * this.zoom > area.w - 2 * MIN_PAD || box.h * this.zoom > area.h - 2 * MIN_PAD;
     if (row.kind === "frame" || tooBig || this.zoom < FAR_ZOOM) this.fit(row.box);
     else this.apply({ x: area.w / 2 - (box.x + box.w / 2) * this.zoom, y: area.h / 2 - (box.y + box.h / 2) * this.zoom, zoom: this.zoom });
-    this.mark(id, true);
+    this.mark(id, true, quiet);
     return true;
-  };
+  }
 
   focusCanvas = () => this.scroller?.focus({ preventScroll: true });
 
-  dismissChanged = () => {
-    this.seen = this.seq;
-    this.saveSeen();
-    for (const node of this.nodes.values()) node.removeAttribute("data-cv-new");
-    this.publish({ changed: new Set() });
+  showUnseen = (id: string) => {
+    this.seen.pointAt(id);
+    // No target outline: it would stay after the unseen ring has faded, and look like a ring that never goes.
+    return this.goTo(id, true);
   };
+
+  markAllSeen = () => this.seen.markAll();
 
   dismissArrival = () => this.publish({ arrival: null });
 }
@@ -588,9 +611,10 @@ const useIsoLayoutEffect = typeof window === "undefined" ? useEffect : useLayout
  * Attaches the view to the static canvas rendered inside `<CanvasView>`. `seq` is the seq the server
  * rendered: when it changes the elements are read again.
  */
-export function useCanvasView(viewKey: string, seq: number, opts: { preview?: boolean } = {}) {
+export function useCanvasView(viewKey: string, seq: number, opts: { preview?: boolean; indexed?: boolean } = {}) {
   const preview = opts.preview === true;
-  const store = useMemo(() => new ViewStore(viewKey, preview), [viewKey, preview]);
+  const indexed = opts.indexed === true;
+  const store = useMemo(() => new ViewStore(viewKey, preview, indexed), [viewKey, preview, indexed]);
   const root = useRef<HTMLDivElement>(null);
   const snapshot = useSyncExternalStore(store.subscribe, store.getSnapshot, store.getServerSnapshot);
 
@@ -599,6 +623,11 @@ export function useCanvasView(viewKey: string, seq: number, opts: { preview?: bo
     if (first.current) first.current = false;
     else store.read();
   }, [store, seq]);
+  // The tracker of what is unseen lives as long as the page, under the static view and under the editor alike.
+  useEffect(() => {
+    store.seen.connect();
+    return () => store.seen.disconnect();
+  }, [store]);
   // A refresh that changed no seq still brings the server's dates back.
   useIsoLayoutEffect(() => store.localiseDays());
 

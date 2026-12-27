@@ -83,6 +83,7 @@ const summaryCols = (now: Date) => ({
   sp: spaceRefCols,
   frameCount: sql<number>`(select count(*)::int from canvas_elements e where e.canvas_id = "canvases"."id" and e.deleted_at is null and e.kind = 'frame')`,
   elementCount: sql<number>`(select count(*)::int from canvas_elements e where e.canvas_id = "canvases"."id" and e.deleted_at is null)`,
+  elementSeq: sql<number>`(select coalesce(max(e.seq), 0)::int from canvas_elements e where e.canvas_id = "canvases"."id" and e.deleted_at is null)`,
   activeLinks: sql<number>`(select count(*)::int from canvas_shares s where s.canvas_id = "canvases"."id" and s.revoked_at is null and (s.expires_at is null or s.expires_at > ${stamp(now)}))`,
 });
 
@@ -91,6 +92,7 @@ type SummaryRow = {
   sp: { id: string; name: string; color: string };
   frameCount: number;
   elementCount: number;
+  elementSeq: number;
   activeLinks: number;
 };
 
@@ -103,6 +105,7 @@ function toSummary(r: SummaryRow): CanvasSummary {
     description: r.c.description,
     folder: r.c.folder,
     seq: r.c.seq,
+    elementSeq: Number(r.elementSeq),
     frameCount: Number(r.frameCount),
     elementCount: Number(r.elementCount),
     activeLinks: Number(r.activeLinks),
