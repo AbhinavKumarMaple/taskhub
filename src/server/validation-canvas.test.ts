@@ -787,7 +787,7 @@ describe("other canvas inputs", () => {
     expect(message(() => parseCanvas(createShareInput, { expiresAt: "tomorrow" }))).toMatch(/^expires_at must be an ISO time/);
     expect(message(() => parseCanvas(createShareInput, { expiresAt: "2026-12-31 10:00" }))).toMatch(/^expires_at must be an ISO time/);
     expect(message(() => parseCanvas(createShareInput, { label: "x".repeat(81) }))).toBe("label must be at most 80 characters.");
-    expect(message(() => parseCanvas(createShareInput, { mode: "admin" }))).toBe('mode must be one of view, edit (got "admin").');
+    expect(message(() => parseCanvas(createShareInput, { mode: "admin" }))).toBe('mode must be one of view, ask, edit (got "admin").');
   });
 
   it("lets only a view link be frozen", () => {

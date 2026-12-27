@@ -9,6 +9,7 @@ import * as changesModule from "./canvas-changes";
 import * as elementsModule from "./canvas-elements";
 import * as framesModule from "./canvas-frames";
 import * as outlineModule from "./canvas-outline";
+import * as requestsModule from "./canvas-requests";
 import * as sharesModule from "./canvas-shares";
 import { canvasRow, liveById, ops, storedRows } from "./canvas-test-helpers";
 import * as versionsModule from "./canvas-versions";
@@ -109,6 +110,10 @@ const BY_REF: Record<string, (access: Access, ref: string) => Promise<unknown>> 
   listShares: (a, r) => svc.listShares(a, r),
   updateShare: (a, r) => svc.updateShare(a, r, w.share.id, { label: "Mine now" }),
   revokeShare: (a, r) => svc.revokeShare(a, r, w.share.id, { removeImages: true }),
+  purgeShareRequests: (a, r) => svc.purgeShareRequests(a, r, w.share.id),
+  createRequest: (a, r) => svc.createRequest(a, r, { body: "Taken over", elements: [], idempotencyKey: "intruder-key-0001" }),
+  listCanvasRequests: (a, r) => svc.listCanvasRequests(a, r),
+  getRequestPulse: (a, r) => svc.getRequestPulse(a, r),
   updateCanvas: (a, r) => svc.updateCanvas(a, r, { title: "Taken over" }),
   archiveCanvas: (a, r) => svc.archiveCanvas(a, r),
   restoreCanvas: (a, r) => svc.restoreCanvas(a, r),
@@ -119,7 +124,8 @@ const BY_REF: Record<string, (access: Access, ref: string) => Promise<unknown>> 
 const NOT_BY_REF: Record<string, readonly string[]> = {
   "scoped by the caller's Spaces, tested below": ["listCanvases", "createCanvas"],
   "scoped by the caller's Spaces, tested in canvas-folders.test.ts": ["listCanvasFolders", "renameCanvasFolder"],
-  "sums over the whole store, name nothing": ["getImageStorage"],
+  "sums over the whole store that name nothing, and a breakdown scoped by the caller's Spaces, tested in canvas-storage.test.ts": ["getImageStorage"],
+  "owner only and scoped by the caller's Spaces, tested in canvas-storage.test.ts": ["removeUnusedImages"],
   "take a row or a transaction that a checked caller already holds": [
     "applyOpsTx",
     "runBatch",
@@ -131,12 +137,27 @@ const NOT_BY_REF: Record<string, readonly string[]> = {
     "takeVersionTx",
     "assertNamedRoom",
     "storeAssetTx",
+    "purgeLinkRequestsTx",
+    "countRead",
     "canvasTx",
     "canvasRead",
     "assertNotArchived",
   ],
   "take a Space id from server code only, never from a caller": ["cleanupOrphanAssets", "cleanupAfterWrite"],
   "take the result of resolveShare: one canvas, no Access": ["resolveShare", "shareSnapshot", "shareSeq", "heldShareSeq", "shareChanges", "shareAssetFile", "shareApplyOps", "shareUploadImage"],
+  "take the result of resolveShare, tested in canvas-requests.test.ts": ["shareCreateRequest", "shareListRequests", "shareEditRequest", "shareCancelRequest", "shareRequestSnapshot"],
+  "reached by a request ref, which answers 404 outside the caller's Spaces, tested in canvas-requests.test.ts": [
+    "getRequest",
+    "claimRequest",
+    "setRequestStatus",
+    "replyToRequest",
+    "getRequestSnapshot",
+    "editRequest",
+    "approveRequest",
+    "declineRequest",
+    "cancelRequest",
+  ],
+  "scoped by the caller's Spaces, tested in canvas-requests.test.ts": ["listRequests", "listenForRequests", "offerRequestToHook", "ackHookOffer"],
   "touch no stored data": [
     "writerOf",
     "toElement",
@@ -145,6 +166,13 @@ const NOT_BY_REF: Record<string, readonly string[]> = {
     "etagMatches",
     "guestActor",
     "forgetShareMemory",
+    "rememberDead",
+    "linkUnavailable",
+    "isActiveShare",
+    "canAsk",
+    "span",
+    "windowOver",
+    "waitSeconds",
     "buildOutline",
     "storedWarnings",
     "overlapWarning",
@@ -206,7 +234,19 @@ describe("a chat with the key of Space A, on a canvas of Space B [1]", () => {
         outcomes.set(name, err ? String(err.code) : "ok");
       }
       // What a chat may do on a canvas of its own Space, and what stays with the owner.
-      const ownerOnly = ["renameVersion", "restoreVersion", "deleteVersion", "listShares", "updateShare", "revokeShare", "deleteCanvas"];
+      const ownerOnly = [
+        "renameVersion",
+        "restoreVersion",
+        "deleteVersion",
+        "listShares",
+        "updateShare",
+        "revokeShare",
+        "purgeShareRequests",
+        "createRequest",
+        "listCanvasRequests",
+        "getRequestPulse",
+        "deleteCanvas",
+      ];
       for (const [name, outcome] of outcomes) expect(outcome, name).toBe(ownerOnly.includes(name) ? "forbidden" : "ok");
     } finally {
       w = saved;
@@ -320,7 +360,7 @@ describe("a chat on a canvas of its own Space [94, 136]", () => {
     const { chatB, b, version, share } = w;
     const before = await fingerprint(b.ref);
     await expect(svc.deleteCanvas(chatB, b.ref)).rejects.toMatchObject({ ...OWNER_ONLY, message: "Only the owner can delete a canvas for good. Archive it instead." });
-    for (const name of ["restoreVersion", "renameVersion", "deleteVersion", "listShares", "updateShare", "revokeShare"])
+    for (const name of ["restoreVersion", "renameVersion", "deleteVersion", "listShares", "updateShare", "revokeShare", "purgeShareRequests", "listCanvasRequests", "getRequestPulse"])
       await expect(BY_REF[name](chatB, b.ref), name).rejects.toMatchObject({ ...OWNER_ONLY, message: "Only the owner can do this" });
     // The same on a share or version id that is not there: the role is judged before the id.
     await expect(svc.revokeShare(chatB, b.ref, "a".repeat(32))).rejects.toMatchObject(OWNER_ONLY);
@@ -353,7 +393,7 @@ describe("a chat on a canvas of its own Space [94, 136]", () => {
 
 describe("the list of canvas functions", () => {
   it("names every exported function of the canvas service files", () => {
-    const modules = [canvasesModule, elementsModule, changesModule, framesModule, outlineModule, versionsModule, assetsModule, sharesModule];
+    const modules = [canvasesModule, elementsModule, changesModule, framesModule, outlineModule, versionsModule, assetsModule, sharesModule, requestsModule];
     const exported = modules.flatMap((m) => Object.entries(m).filter(([, v]) => typeof v === "function").map(([k]) => k)).sort();
     const listed = [...Object.keys(BY_REF), ...Object.values(NOT_BY_REF).flat()].sort();
     expect(new Set(listed).size).toBe(listed.length);

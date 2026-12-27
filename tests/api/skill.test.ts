@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -8,9 +8,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { GET as guide } from "@/app/api/v1/route";
 import { GET as steps } from "@/app/api/v1/skill/route";
 import { GET as skillMd } from "@/app/api/v1/skill/SKILL.md/route";
+import { GET as stopHook } from "@/app/api/v1/skill/stop-hook/route";
 import { GET as thScript } from "@/app/api/v1/skill/th/route";
 import { buildSkillInstallSteps } from "@/server/skill/install-steps";
 import { buildSkillMd } from "@/server/skill/skill-md";
+import { buildStopHook } from "@/server/skill/stop-hook";
 import { buildThScript } from "@/server/skill/th-script";
 import { SKILL_VERSION } from "@/server/skill/version";
 import { TOKEN } from "./helpers";
@@ -25,6 +27,7 @@ const routes = [
   { name: "GET /api/v1/skill", path: "/skill", handler: steps, type: "text/plain" },
   { name: "GET /api/v1/skill/SKILL.md", path: "/skill/SKILL.md", handler: skillMd, type: "text/markdown" },
   { name: "GET /api/v1/skill/th", path: "/skill/th", handler: thScript, type: "text/x-shellscript" },
+  { name: "GET /api/v1/skill/stop-hook", path: "/skill/stop-hook", handler: stopHook, type: "text/x-shellscript" },
 ];
 
 // The script must run under the bash 3.2 that macOS ships at /bin/bash, so that one is used where it exists.
@@ -97,8 +100,12 @@ describe("the skill routes", () => {
       `${ORIGIN}/api/v1/skill/th`,
       "~/.claude/skills/taskhub/SKILL.md",
       "~/.claude/skills/taskhub/scripts/th",
-      "chmod +x ~/.claude/skills/taskhub/scripts/th",
       "~/.codex/skills/taskhub/scripts/th",
+      `${ORIGIN}/api/v1/skill/stop-hook`,
+      "~/.claude/skills/taskhub/scripts/stop-hook",
+      "chmod +x ~/.claude/skills/taskhub/scripts/th ~/.claude/skills/taskhub/scripts/stop-hook",
+      "Do NOT add it to any\nsettings file yourself",
+      '{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<absolute path>/skills/taskhub/scripts/stop-hook","timeout":5}]}]}}',
       "no skill system",
       "TASKHUB_TOKEN",
       "TASKHUB_KEY",
@@ -136,6 +143,37 @@ describe("the skill routes", () => {
     expect(text).not.toContain("vercel.app");
   });
 
+  it("SKILL.md, the install steps and the guide tell a chat how to keep answering requests", async () => {
+    const md = await (await skillMd(anonymous("/skill/SKILL.md"))).text();
+    const flat = (t: string) => t.replace(/\s+/g, " ");
+    for (const part of [
+      // What a 409 on a claim means when it names the chat's own name.
+      "The name in the message can be your own, because every chat in one repo carries the same name.",
+      // The owner replied on a request the chat holds.
+      "6. When th says the owner replied on a request you hold, run `th request RQ-7`: it prints the thread and marks the reply read.",
+      // After a request is closed, the loop goes on.
+      "7. When it is closed, run `th requests` for what else waits, and if you were listening start `th listen` again in the background.",
+      "and also after it handed you a request and you closed that request: it does not keep running.",
+      "While it runs it keeps the site's database awake, so the owner may prefer the stop hook alone.",
+      "When it came without the owner's review (its notice says so), the guest sees only its status",
+      "The stop hook never shows a guest's text",
+      "Coming from a version before 2026-12-27, run `th update` twice",
+      '"timeout":5}]}]}}',
+    ])
+      expect(flat(md)).toContain(part);
+    const install = flat(await (await steps(anonymous("/skill"))).text());
+    expect(install).toContain("Coming from a version before 2026-12-27, run th update twice: the first run brings the new th, and the second brings scripts/stop-hook");
+    const rules = flat(await (await guide(anonymous(""))).text());
+    for (const part of [
+      "the 409 can name your own name, when another chat of the same repo took the request.",
+      "When the list says the owner replied on a request you hold, read it",
+      "When it is closed, list what else waits, and if you were listening start `th listen` again in the background",
+      "`th listen` asks it every 30 seconds",
+      "`?ack=RQ-7` once it was printed",
+    ])
+      expect(rules).toContain(part);
+  });
+
   it("the guide names the skill version and where to install it", async () => {
     const text = await (await guide(anonymous(""))).text();
     expect(text).toContain(`Skill version: ${SKILL_VERSION}, install or update: GET /api/v1/skill`);
@@ -143,7 +181,7 @@ describe("the skill routes", () => {
   });
 
   it("the builders take the version they are given and drop a trailing slash", () => {
-    for (const build of [buildSkillInstallSteps, buildSkillMd, buildThScript]) {
+    for (const build of [buildSkillInstallSteps, buildSkillMd, buildThScript, buildStopHook]) {
       const text = build(`${ORIGIN}/`, "2099-01-02");
       expect(text).toContain("2099-01-02");
       expect(text).not.toContain(`${ORIGIN}//`);
@@ -175,15 +213,17 @@ describe.skipIf(!bash)("the th script under bash", () => {
     mkdirSync(scripts, { recursive: true });
     const th = path.join(scripts, "th");
     const md = path.join(skill, "SKILL.md");
+    const hook = path.join(scripts, "stop-hook");
     writeFileSync(th, buildThScript(origin, version));
     chmodSync(th, 0o755);
     writeFileSync(md, buildSkillMd(origin, version));
-    return { skill, scripts, th, md };
+    return { skill, scripts, th, md, hook };
   };
-  const leftovers = (at: { skill: string; scripts: string }) => [...readdirSync(at.skill), ...readdirSync(at.scripts)].filter((f) => /^\.(th|SKILL)\./.test(f));
+  const leftovers = (at: { skill: string; scripts: string }) =>
+    [...readdirSync(at.skill), ...readdirSync(at.scripts)].filter((f) => /^\.(th|SKILL|stop-hook)\./.test(f));
 
   /** A site on this machine that serves whatever `site` holds, and keeps the body of the last POST. */
-  const site: { th: string; md: string; posted: string } = { th: "", md: "", posted: "" };
+  const site: { th: string; md: string; hook: string; posted: string } = { th: "", md: "", hook: "", posted: "" };
   let server: Server;
   let base = "";
   beforeAll(async () => {
@@ -197,6 +237,7 @@ describe.skipIf(!bash)("the th script under bash", () => {
         });
       } else if (req.url === "/api/v1/skill/th") res.writeHead(200).end(site.th);
       else if (req.url === "/api/v1/skill/SKILL.md") res.writeHead(200).end(site.md);
+      else if (req.url === "/api/v1/skill/stop-hook" && site.hook) res.writeHead(200).end(site.hook);
       else res.writeHead(404).end("no");
     });
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
@@ -280,10 +321,13 @@ describe.skipIf(!bash)("the th script under bash", () => {
     }
   });
 
-  it("update replaces both files with the site's newer copies and keeps th executable", async () => {
+  it("update replaces the files with the site's newer copies, adds the stop hook and keeps the scripts executable", async () => {
     const at = install("newer", base, "2026-01-01");
     site.th = buildThScript(base, "2099-01-02");
     site.md = buildSkillMd(base, "2099-01-02");
+    site.hook = buildStopHook(base, "2099-01-02");
+    // A copy installed before the stop hook existed has none: the update brings it.
+    expect(existsSync(at.hook)).toBe(false);
     const use = { TASKHUB_URL: base };
 
     const before = await runWith(at.th, ["version"], use);
@@ -298,9 +342,20 @@ describe.skipIf(!bash)("the th script under bash", () => {
     expect(update.stdout).toContain("now has version 2099-01-02 (was 2026-01-01)");
     expect(readFileSync(at.th, "utf8")).toBe(site.th);
     expect(readFileSync(at.md, "utf8")).toBe(site.md);
+    expect(readFileSync(at.hook, "utf8")).toBe(site.hook);
     expect(statSync(at.th).mode & 0o777).toBe(0o755);
+    expect(statSync(at.hook).mode & 0o777).toBe(0o755);
     expect(statSync(at.md).mode & 0o777).toBe(0o644);
     expect(leftovers(at)).toEqual([]);
+
+    // th hook prints where the hook is and the one settings entry, and installs nothing.
+    const hook = await runWith(at.th, ["hook"], use);
+    expect(hook.status).toBe(0);
+    const real = realpathSync(at.hook);
+    expect(hook.stdout.split("\n")[0]).toBe(real);
+    expect(hook.stdout).toContain(`{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"${real}","timeout":5}]}]}}`);
+    expect(JSON.parse(hook.stdout.trim().split("\n").pop()!).hooks.Stop[0].hooks[0].command).toBe(real);
+    expect(existsSync(path.join(dir, ".claude"))).toBe(false);
 
     const after = await runWith(at.th, ["version"], use);
     expect(after.status).toBe(0);
@@ -311,6 +366,7 @@ describe.skipIf(!bash)("the th script under bash", () => {
     const at = install("junk", base, "2026-01-01");
     site.th = "<!doctype html><html><body>Sign in</body></html>\n";
     site.md = site.th;
+    site.hook = buildStopHook(base, "2099-01-02");
     const res = await runWith(at.th, ["update"], { TASKHUB_URL: base });
     expect(res.status).toBe(1);
     expect(res.stderr).toContain("does not look right");
@@ -324,6 +380,17 @@ describe.skipIf(!bash)("the th script under bash", () => {
     const half = await runWith(at.th, ["update"], { TASKHUB_URL: base });
     expect(half.status).toBe(1);
     expect(readFileSync(at.th, "utf8")).toBe(buildThScript(base, "2026-01-01"));
+    expect(leftovers(at)).toEqual([]);
+
+    // And so are a good script and a good SKILL.md with a stop hook that is not the script.
+    site.md = buildSkillMd(base, "2099-01-02");
+    site.hook = "<!doctype html><html><body>Sign in</body></html>\n";
+    const third = await runWith(at.th, ["update"], { TASKHUB_URL: base });
+    expect(third.status).toBe(1);
+    expect(third.stderr).toContain("stop-hook does not look right");
+    expect(readFileSync(at.th, "utf8")).toBe(buildThScript(base, "2026-01-01"));
+    expect(readFileSync(at.md, "utf8")).toBe(buildSkillMd(base, "2026-01-01"));
+    expect(existsSync(at.hook)).toBe(false);
     expect(leftovers(at)).toEqual([]);
   });
 

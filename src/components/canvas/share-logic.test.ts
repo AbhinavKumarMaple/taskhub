@@ -14,8 +14,12 @@ import {
   linkCounts,
   linkTitle,
   openedPhrase,
+  purgedPhrase,
+  requestsNote,
+  requestsPhrase,
   revokedNotice,
   span,
+  waitingRequests,
   withFrame,
 } from "./share-logic";
 
@@ -187,5 +191,54 @@ describe("what the list says about a link", () => {
     expect(editedPhrase({ mode: "view", lastWriteAt: at(-60) }, NOW)).toBeNull();
     expect(editedPhrase({ mode: "edit", lastWriteAt: null }, NOW)).toBe("no edits yet");
     expect(editedPhrase({ mode: "edit", lastWriteAt: at(-2 * 3600) }, NOW)).toBe("last edit 2 hours ago");
+  });
+});
+
+describe("requests through a link (section 15)", () => {
+  it("sends direct delivery only for a link that can ask or edit, and only when it is switched on", () => {
+    expect(createBody({ mode: "ask", lasts: "7d", label: "", freeze: false })).toEqual({ mode: "ask", expiresIn: 604_800 });
+    expect(createBody({ mode: "ask", lasts: "7d", label: "", freeze: false, direct: true })).toEqual({ mode: "ask", expiresIn: 604_800, directRequests: true });
+    expect(createBody({ mode: "edit", lasts: "1d", label: "", freeze: false, direct: true })).toEqual({ mode: "edit", expiresIn: 86_400, directRequests: true });
+    // The switch was set, and then the access went back to "Can view".
+    expect(createBody({ mode: "view", lasts: "1d", label: "", freeze: false, direct: true })).toEqual({ mode: "view", expiresIn: 86_400 });
+    // A link to one version is a view link whatever the form holds.
+    expect(createBody({ mode: "ask", lasts: "1h", label: "", freeze: false, versionId: 3, direct: true })).toEqual({ mode: "view", expiresIn: 3600, versionId: 3 });
+  });
+
+  it("an ask link never freezes", () => {
+    expect(createBody({ mode: "ask", lasts: "1d", label: "", freeze: true })).toEqual({ mode: "ask", expiresIn: 86_400 });
+  });
+
+  it("says who reads a request first, and warns when nobody does", () => {
+    expect(requestsNote("view", false)).toBeNull();
+    expect(requestsNote("view", true)).toBeNull();
+    expect(requestsNote("ask", false)).toEqual({ warn: false, text: expect.stringContaining("You read each request before the chat sees it.") });
+    expect(requestsNote("edit", false)?.warn).toBe(false);
+    const direct = requestsNote("ask", true);
+    expect(direct?.warn).toBe(true);
+    expect(direct?.text).toContain("without you reading it first");
+    expect(requestsNote("edit", true)?.warn).toBe(true);
+  });
+
+  it("names an ask link by its kind", () => {
+    expect(linkTitle({ label: "", mode: "ask", frozen: false })).toBe("Ask link");
+  });
+
+  it("states what waits, then how requests travel, and nothing for a view link", () => {
+    expect(requestsPhrase({ mode: "view", directRequests: false, pendingRequests: 0 })).toBeNull();
+    expect(requestsPhrase({ mode: "ask", directRequests: false })).toBeNull();
+    expect(requestsPhrase({ mode: "ask", directRequests: true, pendingRequests: 0 })).toBe("requests go straight to the chat");
+    expect(requestsPhrase({ mode: "ask", directRequests: false, pendingRequests: 1 })).toBe("1 request waits for you");
+    expect(requestsPhrase({ mode: "edit", directRequests: true, pendingRequests: 3 })).toBe("3 requests wait for you");
+    expect(waitingRequests({})).toBe(0);
+    expect(waitingRequests({ pendingRequests: 2 })).toBe(2);
+  });
+
+  it("says how many waiting requests went with a link", () => {
+    expect(purgedPhrase(1)).toBe("1 waiting request was removed.");
+    expect(purgedPhrase(4)).toBe("4 waiting requests were removed.");
+    expect(revokedNotice({ removedElements: 0, removedAssets: 0, purgedRequests: 2 }, false)).toBe("Link turned off. 2 waiting requests were removed.");
+    expect(revokedNotice({ removedElements: 1, removedAssets: 1, purgedRequests: 1 }, true)).toBe("Link turned off. The element that showed its image was removed. 1 waiting request was removed.");
+    expect(revokedNotice({ removedElements: 0, removedAssets: 0, purgedRequests: 0 }, false)).toBe("Link turned off.");
   });
 });

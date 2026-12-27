@@ -43,9 +43,26 @@ export function editWarning(mode: ShareMode, lasts: LastsKey | null): string | n
   return lasts === "never" ? `${base} This link never expires. Anyone who gets it can change this canvas until you turn it off.` : base;
 }
 
-/** `versionId` is set where the link is made for one version: it pins that version and is always a view link. */
-export type CreateForm = { mode: ShareMode; lasts: LastsKey; label: string; freeze: boolean; versionId?: number };
-export type CreateShareBody = { mode: ShareMode; label?: string; expiresIn: number | null; freeze?: boolean; versionId?: number };
+/**
+ * What the dialog says about requests on a link that can ask or edit (section 15): who reads them
+ * first. `warn` marks the line that says a guest's words reach the chat unread.
+ */
+export function requestsNote(mode: ShareMode, direct: boolean): { text: string; warn: boolean } | null {
+  if (mode === "view") return null;
+  if (direct)
+    return {
+      warn: true,
+      text: "What a person with this link writes goes to the chat on your computer without you reading it first. The chat is told it comes from a guest, and what it writes back goes to you, not to the guest. Give this link only to people you trust.",
+    };
+  return { warn: false, text: mode === "ask" ? "People with this link can read the canvas and send requests about it. You read each request before the chat sees it." : "People with this link can also send requests to the chat. You read each request before the chat sees it." };
+}
+
+/**
+ * `versionId` is set where the link is made for one version: it pins that version and is always a view
+ * link. `direct` sends the requests of an ask or edit link to the chat without the owner's approval.
+ */
+export type CreateForm = { mode: ShareMode; lasts: LastsKey; label: string; freeze: boolean; versionId?: number; direct?: boolean };
+export type CreateShareBody = { mode: ShareMode; label?: string; expiresIn: number | null; freeze?: boolean; versionId?: number; directRequests?: boolean };
 
 /** What Create sends. A frozen link is always a view link, so the choice is dropped for "Can edit". */
 export function createBody(form: CreateForm): CreateShareBody {
@@ -56,6 +73,7 @@ export function createBody(form: CreateForm): CreateShareBody {
     ...(label ? { label } : {}),
     expiresIn: lastsSeconds(form.lasts),
     ...(form.versionId !== undefined ? { versionId: form.versionId } : mode === "view" && form.freeze ? { freeze: true } : {}),
+    ...(mode !== "view" && form.direct ? { directRequests: true } : {}),
   };
 }
 
@@ -78,17 +96,36 @@ export function canRemoveImages(share: Pick<CanvasShare, "mode" | "images">): bo
 }
 
 /** What the dialog says after a link was turned off. `asked` is true when its images were to go too. */
-export function revokedNotice(result: { removedElements: number; removedAssets: number }, asked: boolean): string {
+export function revokedNotice(result: { removedElements: number; removedAssets: number; purgedRequests?: number }, asked: boolean): string {
+  const purged = result.purgedRequests ? ` ${purgedPhrase(result.purgedRequests)}` : "";
   // Elements, not images: one image of the link can show in several places on the canvas.
   const n = result.removedElements;
-  if (n) return n === 1 ? "Link turned off. The element that showed its image was removed." : `Link turned off. ${n} elements that showed its images were removed.`;
-  if (!asked) return "Link turned off.";
-  return result.removedAssets ? "Link turned off. Its images were no longer on the canvas, and their files are deleted." : "Link turned off. No image of this link was left to remove.";
+  if (n) return `${n === 1 ? "Link turned off. The element that showed its image was removed." : `Link turned off. ${n} elements that showed its images were removed.`}${purged}`;
+  if (!asked) return `Link turned off.${purged}`;
+  return `${result.removedAssets ? "Link turned off. Its images were no longer on the canvas, and their files are deleted." : "Link turned off. No image of this link was left to remove."}${purged}`;
+}
+
+/** `2 waiting requests were removed.` */
+export function purgedPhrase(n: number): string {
+  return n === 1 ? "1 waiting request was removed." : `${n} waiting requests were removed.`;
+}
+
+/** A link whose guests sent requests that still wait for the owner: they can be removed with the link, or on their own. */
+export function waitingRequests(share: Pick<CanvasShare, "pendingRequests">): number {
+  return share.pendingRequests ?? 0;
+}
+
+/** `requests go straight to the chat`, `2 requests wait for you`, or null for a view link and a link with nothing to say. */
+export function requestsPhrase(share: Pick<CanvasShare, "mode" | "directRequests" | "pendingRequests">): string | null {
+  if (share.mode === "view") return null;
+  const n = waitingRequests(share);
+  if (n) return n === 1 ? "1 request waits for you" : `${n} requests wait for you`;
+  return share.directRequests ? "requests go straight to the chat" : null;
 }
 
 /** The name of a link in the list: the owner's label, or what kind of link it is. */
 export function linkTitle(share: Pick<CanvasShare, "label" | "mode" | "frozen">): string {
-  return share.label || (share.frozen ? "Frozen link" : share.mode === "edit" ? "Edit link" : "View link");
+  return share.label || (share.frozen ? "Frozen link" : share.mode === "edit" ? "Edit link" : share.mode === "ask" ? "Ask link" : "View link");
 }
 
 type When = Date | string | null;

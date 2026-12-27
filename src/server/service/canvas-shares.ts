@@ -5,7 +5,7 @@
 import { and, desc, eq, gt, gte, inArray, isNull, lt, ne, or, sql, type SQL } from "drizzle-orm";
 import type { AnyPgColumn } from "drizzle-orm/pg-core";
 import { getDb, type Tx } from "../db";
-import { canvasAssets, canvasElements, canvases, canvasShares, canvasVersions, spaces, type CanvasRow, type CanvasShareRow } from "../db/schema";
+import { canvasAssets, canvasElements, canvases, canvasRequests, canvasShares, canvasVersions, spaces, type CanvasRow, type CanvasShareRow } from "../db/schema";
 import { Conflict, Forbidden, Invalid, NotFound, RateLimited } from "../errors";
 import { parseShareToken, SHARE_ID_PATTERN, sharePath, shareToken } from "../share-token";
 import {
@@ -59,6 +59,7 @@ import { applyOpsTx, liveElements, toElement, withCanvasWrite, writerOf, type Ap
 import { assertNamedRoom, takeVersionTx } from "./canvas-versions";
 import { assertNotArchived, canvasRead, canvasTx, cleanupAfterWrite, loadCanvas } from "./canvases";
 import { isOwner, logActivity, randomBase32, requireOwnerAccess, rowsOf } from "./context";
+import { freeAt, noteRequestChange, shareRequestsVersion } from "./request-pulse";
 
 /**
  * A live link and its canvas. `version` is the pinned version of a frozen link, and null otherwise.
@@ -82,15 +83,18 @@ const DEAD_MEMORY_MAX = 5000;
 const CHAT_LINK_MESSAGE = "A chat can create view links that expire within 24 hours. Ask the owner for other links.";
 
 const unavailable = () => new NotFound("Link not available");
+/** The one 404 of a dead or wrong link, for the request routes of a link (section 15). */
+export const linkUnavailable = unavailable;
 const viewOnly = () => new Forbidden("This link is view only", { rule: "not_allowed" satisfies ErrorRule });
 
 const stamp = (d: Date) => sql`${d.toISOString()}::timestamptz`;
 const hasExpired = (share: { expiresAt: Date | null }, now: Date) => !!share.expiresAt && share.expiresAt.getTime() <= now.getTime();
 const isActive = (share: { expiresAt: Date | null; revokedAt: Date | null }, now: Date) => !share.revokedAt && !hasExpired(share, now);
+export const isActiveShare = isActive;
 const activeAt = (now: Date) => and(isNull(canvasShares.revokedAt), or(isNull(canvasShares.expiresAt), gt(canvasShares.expiresAt, now)));
 
 /** `7 days`, `1 hour`, `20 seconds`: the largest unit that fits. */
-function span(seconds: number, round: (n: number) => number = Math.round): string {
+export function span(seconds: number, round: (n: number) => number = Math.round): string {
   const [size, unit] = seconds >= 86_400 ? [86_400, "day"] : seconds >= 3600 ? [3600, "hour"] : seconds >= 60 ? [60, "minute"] : [1, "second"];
   const n = Math.max(1, round(seconds / size));
   return `${n} ${unit}${n === 1 ? "" : "s"}`;
@@ -110,7 +114,7 @@ const heldSeqs = new Map<string, { at: number; value: ShareSeq }>();
 /** Image bytes served through a link and not yet written to its row. */
 const readCounters = new Map<string, { pending: number; flushedAt: number | null }>();
 
-function rememberDead(id: string, now: Date): void {
+export function rememberDead(id: string, now: Date): void {
   if (deadShares.size >= DEAD_MEMORY_MAX) {
     for (const [key, at] of deadShares) if (!within(at, now, DEAD_SHARE_MEMORY_SECONDS * SECOND)) deadShares.delete(key);
     if (deadShares.size >= DEAD_MEMORY_MAX) deadShares.clear();
@@ -198,6 +202,7 @@ function toShare(row: CanvasShareRow, now: Date): CanvasShare {
     lastUsedAt: row.lastUsedAt,
     lastWriteAt: row.lastWriteAt,
     uploadBytes: Number(row.uploadBytes),
+    directRequests: row.directRequests,
   };
 }
 
@@ -329,14 +334,26 @@ export async function createShare(access: Access, ref: string, input: CreateShar
     const versionId = await pinVersion(tx, canvas, access, p, now, freed);
     const [row] = await tx
       .insert(canvasShares)
-      .values({ id: randomBase32(32), canvasId: canvas.id, mode, label: p.label ?? "", frozen, versionId, expiresAt, createdBy: access.actor, createdAt: now })
+      .values({
+        id: randomBase32(32),
+        canvasId: canvas.id,
+        mode,
+        label: p.label ?? "",
+        frozen,
+        versionId,
+        expiresAt,
+        // Only the owner reaches here with a mode that can ask: a chat's link is always `view`.
+        directRequests: !!p.directRequests && mode !== "view",
+        createdBy: access.actor,
+        createdAt: now,
+      })
       .returning();
     await logActivity(tx, access, {
       spaceId: canvas.spaceId,
       entityType: "canvas",
       entityRef: canvas.ref,
       action: "updated",
-      summary: `Created ${mode === "edit" ? "an" : "a"} ${frozen ? "frozen " : ""}${mode} link for ${canvas.ref} (${expiryText(expiresAt, now)})${
+      summary: `Created ${mode === "view" || frozen ? "a" : "an"} ${frozen ? "frozen " : ""}${mode} link for ${canvas.ref} (${expiryText(expiresAt, now)})${
         revoked.length ? " and revoked the oldest link made by a chat" : ""
       }`,
     });
@@ -376,7 +393,22 @@ export async function listShares(access: Access, ref: string, now: Date = new Da
       )
     : [];
   const images = new Map(stored.map((s) => [s.shareId, { count: Number(s.count), bytes: Number(s.bytes) }]));
-  return shown.map((r) => ({ ...toShare(r, now), ...(r.mode === "edit" ? { images: images.get(r.id) ?? { count: 0, bytes: 0 } } : {}) }));
+  const asking = shown.filter((r) => r.mode !== "view").map((r) => r.id);
+  const waiting = asking.length
+    ? await guarded(canvas.ref, async () =>
+        (await getDb())
+          .select({ shareId: canvasRequests.shareId, count: sql<number>`count(*)::int` })
+          .from(canvasRequests)
+          .where(and(eq(canvasRequests.canvasId, canvas.id), inArray(canvasRequests.shareId, asking), eq(canvasRequests.status, "pending_approval")))
+          .groupBy(canvasRequests.shareId),
+      )
+    : [];
+  const pending = new Map(waiting.map((w) => [w.shareId, Number(w.count)]));
+  return shown.map((r) => ({
+    ...toShare(r, now),
+    ...(r.mode === "edit" ? { images: images.get(r.id) ?? { count: 0, bytes: 0 } } : {}),
+    ...(r.mode === "view" ? {} : { pendingRequests: pending.get(r.id) ?? 0 }),
+  }));
 }
 
 /** Owner only. `expiresAt: null` makes the link permanent. A revoked or expired link cannot be extended. */
@@ -395,10 +427,22 @@ export async function updateShare(access: Access, ref: string, id: string, input
     if (wantsExpiry && hasExpired(cur, now)) throw new Invalid("This link has expired. Create a new one.");
     const expiry = expiryOf(p, now);
 
-    const patch: { label?: string; expiresAt?: Date | null } = {};
+    if (p.directRequests && cur.mode === "view") throw new Invalid("A view link sends no requests. Create an ask or edit link.");
+    if (p.directRequests && hasExpired(cur, now)) throw new Invalid("This link has expired. Create a new one.");
+
+    const patch: { label?: string; expiresAt?: Date | null; directRequests?: boolean } = {};
     if (p.label !== undefined && p.label !== cur.label) patch.label = p.label;
     if (expiry !== undefined && (expiry?.getTime() ?? null) !== (cur.expiresAt?.getTime() ?? null)) patch.expiresAt = expiry;
-    const fields = Object.keys(patch).map((k) => (k === "expiresAt" ? `expiry: ${expiryText(patch.expiresAt ?? null, now)}` : k));
+    if (p.directRequests !== undefined && p.directRequests !== cur.directRequests) patch.directRequests = p.directRequests;
+    const fields = Object.keys(patch).map((k) =>
+      k === "expiresAt"
+        ? `expiry: ${expiryText(patch.expiresAt ?? null, now)}`
+        : k === "directRequests"
+          ? patch.directRequests
+            ? "requests go straight to the chat"
+            : "requests wait for approval"
+          : k,
+    );
     if (!fields.length) return toShare(cur, now);
 
     const [row] = await tx.update(canvasShares).set(patch).where(eq(canvasShares.id, cur.id)).returning();
@@ -425,7 +469,8 @@ async function keptAssetIds(tx: Tx, spaceId: string): Promise<Set<number>> {
       union select e.props->'after'->>'asset' from ${elements}
       union select jsonb_path_query(v.data, '$.elements[*].asset') #>> '{}' from ${versions}
       union select jsonb_path_query(v.data, '$.elements[*].before.asset') #>> '{}' from ${versions}
-      union select jsonb_path_query(v.data, '$.elements[*].after.asset') #>> '{}' from ${versions}`),
+      union select jsonb_path_query(v.data, '$.elements[*].after.asset') #>> '{}' from ${versions}
+      union select r.snapshot_asset_id::text from canvas_requests r where r.space_id = ${spaceId} and r.snapshot_asset_id is not null`),
   );
   return new Set(rows.map((r) => Number(r.id)).filter((n) => Number.isInteger(n)));
 }
@@ -469,6 +514,57 @@ async function removeLinkImages(
 }
 
 /**
+ * Takes away what a link's guests asked and no chat has taken (15.4): a request that waits for
+ * approval is deleted, because nobody but the owner ever saw it, and one that waits for a chat is
+ * cancelled. A request a chat holds, and any that is finished, stays. Returns how many it touched.
+ */
+export async function purgeLinkRequestsTx(
+  tx: Tx,
+  canvasId: number,
+  shareId: string,
+  now: Date,
+  freed: () => void = () => {},
+  /** What the guest reads on a request that was cancelled here. */
+  reason = "The link was revoked.",
+): Promise<number> {
+  const ofLink = and(eq(canvasRequests.canvasId, canvasId), eq(canvasRequests.shareId, shareId));
+  const deleted = await tx
+    .delete(canvasRequests)
+    .where(and(ofLink, eq(canvasRequests.status, "pending_approval")))
+    .returning({ snapshot: canvasRequests.snapshotAssetId });
+  if (deleted.some((d) => d.snapshot !== null)) freed();
+  const cancelled = await tx
+    .update(canvasRequests)
+    .set({ status: "cancelled", resolution: reason, closedAt: now, closedBy: "owner", updatedAt: now, claimedBy: null, claimedAt: null, leaseExpiresAt: null })
+    .where(and(ofLink, freeAt(now)))
+    .returning({ id: canvasRequests.id });
+  if (deleted.length || cancelled.length) noteRequestChange();
+  return deleted.length + cancelled.length;
+}
+
+/**
+ * Owner only. The same for a link that stays, or one that is already revoked: `DELETE
+ * /canvases/{ref}/shares/{id}/requests`.
+ */
+export async function purgeShareRequests(access: Access, ref: string, id: string, now: Date = new Date()): Promise<{ id: string; purgedRequests: number }> {
+  return withCanvasWrite(access, ref, now, async (tx, canvas, freed) => {
+    requireOwnerAccess(access);
+    const cur = await lockShare(tx, canvas, id);
+    // The link may still be on: its guest must not read that it was turned off.
+    const purgedRequests = await purgeLinkRequestsTx(tx, canvas.id, cur.id, now, freed, cur.revokedAt ? undefined : "The owner removed the waiting requests of this link.");
+    if (purgedRequests)
+      await logActivity(tx, access, {
+        spaceId: canvas.spaceId,
+        entityType: "canvas",
+        entityRef: canvas.ref,
+        action: "updated",
+        summary: `Removed ${purgedRequests} waiting request${purgedRequests === 1 ? "" : "s"} sent through the ${linkName(cur)} of ${canvas.ref}`,
+      });
+    return { id: cur.id, purgedRequests };
+  });
+}
+
+/**
  * Owner only. Cannot be undone. Works on an archived canvas, where `removeImages` is refused because
  * it changes elements.
  */
@@ -476,7 +572,7 @@ export async function revokeShare(
   access: Access,
   ref: string,
   id: string,
-  input: { removeImages?: boolean } = {},
+  input: { removeImages?: boolean; purgeRequests?: boolean } = {},
   now: Date = new Date(),
 ): Promise<RevokeResult> {
   const p = parseCanvas(revokeShareInput, input ?? {});
@@ -488,15 +584,18 @@ export async function revokeShare(
       p.removeImages && cur.mode === "edit" ? await removeLinkImages(tx, canvas, access, cur.id, now, freed) : { removedElements: 0, removedAssets: 0 };
     const cleared = removed.removedElements > 0 || removed.removedAssets > 0;
     if (!cur.revokedAt) await tx.update(canvasShares).set({ revokedAt: now }).where(eq(canvasShares.id, cur.id));
-    if (!cur.revokedAt || cleared)
+    const purgedRequests = p.purgeRequests ? await purgeLinkRequestsTx(tx, canvas.id, cur.id, now, freed) : 0;
+    if (!cur.revokedAt || cleared || purgedRequests > 0)
       await logActivity(tx, access, {
         spaceId: canvas.spaceId,
         entityType: "canvas",
         entityRef: canvas.ref,
         action: "updated",
-        summary: `Revoked the ${linkName(cur)} of ${canvas.ref}${cleared ? " and removed the images added through it" : ""}`,
+        summary: `Revoked the ${linkName(cur)} of ${canvas.ref}${cleared ? " and removed the images added through it" : ""}${
+          purgedRequests ? ` and removed ${purgedRequests} waiting request${purgedRequests === 1 ? "" : "s"} sent through it` : ""
+        }`,
       });
-    return { id: cur.id, revoked: true as const, ...removed };
+    return { id: cur.id, revoked: true as const, ...removed, purgedRequests };
   });
   rememberDead(result.id, now);
   return result;
@@ -557,9 +656,12 @@ export async function shareSnapshot(resolved: ResolvedShare, now: Date = new Dat
   });
 }
 
+/** True for a link that may send requests: `ask` or `edit`, and not frozen. */
+export const canAsk = (share: { mode: string; frozen: boolean }) => share.mode !== "view" && !share.frozen;
+
 /**
- * Costs no query: the `seq` came with `resolveShare`. A frozen link always answers its version's
- * `seq`. The answer is held for 2 seconds, see `heldShareSeq`.
+ * Costs no query on a view link: the `seq` came with `resolveShare`. A frozen link always answers its
+ * version's `seq`. The answer is held for 2 seconds, see `heldShareSeq`.
  */
 export async function shareSeq(resolved: ResolvedShare, now: Date = new Date()): Promise<ShareSeq> {
   const { share } = resolved;
@@ -569,6 +671,8 @@ export async function shareSeq(resolved: ResolvedShare, now: Date = new Date()):
     expiresAt: share.expiresAt,
     expiresInSeconds: secondsLeft(share.expiresAt, now),
   };
+  // A link that can ask also learns that one of its requests changed (15.6): one more small query, held like the rest.
+  if (canAsk(share)) value.requests = { version: await guarded(resolved.canvas.ref, async () => shareRequestsVersion(await getDb(), share.id, now)) };
   heldSeqs.set(share.id, { at: now.getTime(), value });
   return value;
 }
@@ -599,11 +703,13 @@ export async function shareChanges(resolved: ResolvedShare, since: number): Prom
     canvas: { title: canvas.title, description: canvas.description },
     elements: feed.elements.map(publicElement),
     removed: feed.removed.map((r) => ({ ...r, by: publicActor(r.by) })),
+    // A link that can ask learns here, too, that one of its requests changed (15.6).
+    ...(canAsk(share) ? { requests: { version: await guarded(canvas.ref, async () => shareRequestsVersion(await getDb(), share.id)) } } : {}),
   };
 }
 
 /** Adds one served image to the link's one-hour window. The row is written at most once every 10 seconds. */
-async function countRead(share: CanvasShareRow, size: number, now: Date, name: string): Promise<void> {
+export async function countRead(share: CanvasShareRow, size: number, now: Date, name: string): Promise<void> {
   const windowOpen = !!share.readWindowStart && within(share.readWindowStart.getTime(), now, READ_WINDOW_MS);
   const counter = readCounters.get(share.id) ?? { pending: 0, flushedAt: null };
   readCounters.set(share.id, counter);
@@ -695,11 +801,11 @@ function assertEditLink(share: { mode: string; frozen: boolean }): void {
 }
 
 /** True when the window that began at `start` is over, or never began. */
-function windowOver(start: AnyPgColumn, now: Date, ms: number): SQL {
+export function windowOver(start: AnyPgColumn, now: Date, ms: number): SQL {
   return sql`(${start} is null or ${start} <= ${stamp(new Date(now.getTime() - ms))})`;
 }
 
-const waitSeconds = (start: Date | null, ms: number, now: Date) => Math.max(1, ((start?.getTime() ?? now.getTime()) + ms - now.getTime()) / SECOND);
+export const waitSeconds = (start: Date | null, ms: number, now: Date) => Math.max(1, ((start?.getTime() ?? now.getTime()) + ms - now.getTime()) / SECOND);
 
 /**
  * Counts one write request against the link's minute and its day. One statement that commits by

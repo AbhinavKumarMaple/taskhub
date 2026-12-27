@@ -1,12 +1,13 @@
 "use client";
 
-import { ArrowDownToLine, ArrowUpToLine, ClipboardPaste, Columns2, Copy, CopyPlus, Download, FolderInput, Link2, ListChecks, Lock, LockOpen, Pencil, Repeat2, Trash2 } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { ArrowDownToLine, ArrowUpToLine, ClipboardPaste, Columns2, Copy, CopyPlus, Download, FolderInput, Link2, ListChecks, Lock, LockOpen, MessageSquarePlus, Pencil, Repeat2, Trash2 } from "lucide-react";
 import type { MenuItem } from "@/components/ui/dropdown-menu";
-import { cn } from "@/lib/cn";
+import { FloatingMenu } from "../floating-menu";
 import { useEditorState } from "./context";
 import { isMac, type EditorController } from "./controller";
 import { isFixed } from "./mapping";
+
+export { FloatingMenu };
 
 /**
  * The actions for the selection (docs/canvas/SPEC.md 8.6), in the order of the context menu. The
@@ -18,7 +19,9 @@ export function selectionActions(ctrl: EditorController): MenuItem[] {
   const mod = isMac() ? "⌘" : "Ctrl+";
   const paste: MenuItem = { label: "Paste", icon: <ClipboardPaste />, hint: `${mod}V`, onSelect: () => void ctrl.pasteFromMenu() };
   const several: MenuItem = { label: s.several ? "Done selecting" : "Select several", icon: <ListChecks />, onSelect: () => ctrl.setSeveral(!s.several) };
-  if (!picked.length) return [paste, several];
+  // The page's composer, about the selection, or about the frame in view when nothing is selected (section 15).
+  const ask: MenuItem = { label: "Ask the chat", icon: <MessageSquarePlus />, hint: "Alt+A", onSelect: () => ctrl.requestAsk() };
+  if (!picked.length) return [ask, "separator", paste, several];
 
   const one = picked.length === 1 ? picked[0] : null;
   const fixed = picked.every((el) => isFixed(el, s.elements, ctrl.guest));
@@ -26,7 +29,7 @@ export function selectionActions(ctrl: EditorController): MenuItem[] {
   const movable = boxes.filter((el) => el.kind !== "frame" && !isFixed(el, s.elements, ctrl.guest));
   const locked = picked.some((el) => el.locked);
   const text = one && (one.kind === "note" || one.kind === "shape" || one.kind === "connector" || one.kind === "frame");
-  const items: MenuItem[] = [];
+  const items: MenuItem[] = [ask, "separator"];
   if (one && text) items.push({ label: "Edit text", icon: <Pencil />, hint: "Enter", disabled: ctrl.guest && fixed, onSelect: () => ctrl.beginEdit(one.id) });
   items.push(
     { label: "Duplicate", icon: <CopyPlus />, hint: `${mod}D`, disabled: !boxes.length, onSelect: () => ctrl.duplicate() },
@@ -47,82 +50,6 @@ export function selectionActions(ctrl: EditorController): MenuItem[] {
   if (one?.kind === "frame") items.push({ label: "Export frame…", icon: <Download />, onSelect: () => ctrl.requestExport({ scope: "frame", frame: one.id }) });
   items.push("separator", { label: "Delete", icon: <Trash2 />, hint: "Del", danger: true, disabled: fixed, onSelect: () => ctrl.removeSelection() });
   return items;
-}
-
-/** A menu at a point of the screen, with the keys of the app's dropdown menu. Escape and a click elsewhere close it. */
-export function FloatingMenu({ at, items, label, onClose }: { at: { x: number; y: number }; items: MenuItem[]; label: string; onClose: (refocus: boolean) => void }) {
-  const box = useRef<HTMLDivElement>(null);
-
-  useLayoutEffect(() => {
-    const el = box.current;
-    if (!el) return;
-    // Kept inside the window, and shown only once it is in place.
-    el.style.left = `${Math.max(8, Math.min(at.x, window.innerWidth - el.offsetWidth - 8))}px`;
-    el.style.top = `${Math.max(8, Math.min(at.y, window.innerHeight - el.offsetHeight - 8))}px`;
-    el.style.visibility = "visible";
-    el.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus({ preventScroll: true });
-  }, [at.x, at.y]);
-
-  useEffect(() => {
-    const onDown = (e: PointerEvent) => {
-      if (!box.current?.contains(e.target as Node)) onClose(false);
-    };
-    document.addEventListener("pointerdown", onDown, true);
-    return () => document.removeEventListener("pointerdown", onDown, true);
-  }, [onClose]);
-
-  const onKeyDown = (e: React.KeyboardEvent) => {
-    const els = [...(box.current?.querySelectorAll<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? [])];
-    const i = els.indexOf(document.activeElement as HTMLElement);
-    if (e.key === "ArrowDown") els[(i + 1) % els.length]?.focus();
-    else if (e.key === "ArrowUp") els[(i - 1 + els.length) % els.length]?.focus();
-    else if (e.key === "Home") els[0]?.focus();
-    else if (e.key === "End") els[els.length - 1]?.focus();
-    else if (e.key === "Escape" || e.key === "Tab") onClose(true);
-    else return;
-    e.preventDefault();
-    e.stopPropagation();
-  };
-
-  return (
-    <div
-      ref={box}
-      role="menu"
-      aria-label={label}
-      onKeyDown={onKeyDown}
-      onContextMenu={(e) => e.preventDefault()}
-      className="fixed z-[60] min-w-52 rounded-lg border border-border bg-surface p-1 shadow-[var(--shadow-pop)]"
-      style={{ left: at.x, top: at.y, visibility: "hidden" }}
-    >
-      {items.map((it, i) => {
-        if (it === "separator") return <div key={i} role="separator" className="my-1 h-px bg-border" />;
-        if ("heading" in it) return null;
-        return (
-          <button
-            key={i}
-            type="button"
-            role="menuitem"
-            tabIndex={-1}
-            aria-disabled={it.disabled || undefined}
-            onClick={() => {
-              onClose(true);
-              it.onSelect?.();
-            }}
-            className={cn(
-              "flex w-full items-center gap-2 rounded-[5px] px-2 py-1.5 text-left text-[13px] outline-none pointer-coarse:py-2.5",
-              it.danger ? "text-danger hover:bg-danger-soft focus:bg-danger-soft" : "text-fg hover:bg-surface-2 focus:bg-surface-2",
-              it.disabled && "pointer-events-none opacity-50",
-              "[&_svg]:size-3.5 [&_svg]:shrink-0 [&_svg]:text-fg-subtle",
-            )}
-          >
-            {it.icon}
-            <span className="min-w-0 flex-1 truncate">{it.label}</span>
-            {it.hint && <span className="text-xs text-fg-subtle">{it.hint}</span>}
-          </button>
-        );
-      })}
-    </div>
-  );
 }
 
 /** The context menu of the canvas: right-click, Shift+F10, the menu key and a long press. */

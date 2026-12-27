@@ -4,6 +4,7 @@
  * bundle both load this file.
  */
 import type { SpaceColor, SpaceRef } from "../types";
+import type { RequestPulse } from "./requests";
 
 export const ELEMENT_KINDS = ["frame", "note", "shape", "connector", "image", "compare", "chart"] as const;
 export type ElementKind = (typeof ELEMENT_KINDS)[number];
@@ -44,7 +45,8 @@ export const VERSION_REASONS = [
 ] as const;
 export type VersionReason = (typeof VERSION_REASONS)[number];
 
-export const SHARE_MODES = ["view", "edit"] as const;
+/** `ask`: view, plus sending requests to the chat (section 15). `edit` includes `ask`. */
+export const SHARE_MODES = ["view", "ask", "edit"] as const;
 export type ShareMode = (typeof SHARE_MODES)[number];
 
 export const OP_NAMES = ["set", "remove", "graph", "layout"] as const;
@@ -363,6 +365,12 @@ export type CanvasSummary = {
   frameCount: number;
   elementCount: number;
   activeLinks: number;
+  /** Bytes of the images the canvas's live elements use, each image once. An image used on two canvases counts on both. */
+  imageBytes: number;
+  /** How many different images those are. */
+  imageCount: number;
+  /** Guest requests that wait for the owner's approval. Always 0 for a chat, which never learns of them. */
+  pendingRequests: number;
   createdBy: string;
   updatedBy: string;
   createdAt: Date;
@@ -402,7 +410,8 @@ export type CanvasFull = Omit<CanvasSummary, "frames"> & {
   existing?: boolean;
 };
 
-export type CanvasSeq = { seq: number; archivedAt: Date | null };
+/** `requests` is there for the owner only: what the page needs to know that a request changed. */
+export type CanvasSeq = { seq: number; archivedAt: Date | null; requests?: RequestPulse };
 
 export type CanvasChanges = {
   seq: number;
@@ -411,6 +420,11 @@ export type CanvasChanges = {
   canvas: { ref: string; title: string; description: string; archivedAt: Date | null };
   elements: CanvasElement[];
   removed: RemovedElement[];
+  /**
+   * Owner only (section 15.6): the marker of the canvas's requests, the counts and whether a chat is
+   * connected, as on `seq`. The editor polls this feed, so its page needs no second poll for requests.
+   */
+  requests?: RequestPulse;
 };
 
 export type ElementsResult = { seq: number; elements: CanvasElement[]; missing?: string[] };
@@ -440,13 +454,37 @@ export type AssetFile = { data: Buffer; contentType: AssetType; filename: string
 /** A file, or `notModified` when the caller's `If-None-Match` matched. `data` is then not selected. */
 export type AssetFileResult = ({ notModified: false } & AssetFile) | ({ notModified: true } & Omit<AssetFile, "data">);
 
-export type ImageStorage = {
+/** Stored amounts: every image once, however many canvases use it. */
+export type ImageUsage = {
+  /** Task screenshots. */
   attachmentBytes: number;
+  attachmentCount: number;
+  /** Canvas images, the unused ones included. */
   canvasAssetBytes: number;
+  imageCount: number;
   /** The part of `canvasAssetBytes` that arrived through share links. */
   linkAssetBytes: number;
-  limitBytes: number;
+  /** The part of `canvasAssetBytes` that no live element of any canvas names. */
+  unusedBytes: number;
+  unusedCount: number;
+  /**
+   * The part of the unused images that "Remove unused images" takes away now: no saved version and
+   * no removed element can bring them back, and they were stored more than 24 hours ago.
+   */
+  removableBytes: number;
+  removableCount: number;
 };
+
+export type SpaceImageStorage = ImageUsage & { space: SpaceRef };
+
+/** The top-level figures cover the whole database, because the cap does. `spaces` holds the caller's Spaces only. */
+export type ImageStorage = ImageUsage & {
+  limitBytes: number;
+  spaces: SpaceImageStorage[];
+};
+
+/** What "Remove unused images" took away. */
+export type UnusedImagesRemoved = { removed: number; bytes: number };
 
 // ── Versions (5.12, 6.5) ─────────────────────────────────────────────────────
 
@@ -496,6 +534,10 @@ export type CanvasShare = {
   lastWriteAt: Date | null;
   /** Bytes of every upload through this link over its life, for its 20 MB allowance (section 4). */
   uploadBytes: number;
+  /** An `ask` or `edit` link whose requests go to the chat without the owner's approval (section 15). */
+  directRequests: boolean;
+  /** In the owner's list: the link's requests that wait for approval. */
+  pendingRequests?: number;
   /**
    * In the owner's list: the images in store whose bytes first came through this link. A revoke can
    * remove these and no others (5.14). A guest's upload of a picture the Space already held added no
@@ -506,7 +548,8 @@ export type CanvasShare = {
   existing?: boolean;
 };
 
-export type RevokeResult = { id: string; revoked: true; removedElements: number; removedAssets: number };
+/** `purgedRequests`: the link's requests that were waiting and were removed or cancelled with the revoke. */
+export type RevokeResult = { id: string; revoked: true; removedElements: number; removedAssets: number; purgedRequests: number };
 
 /** What a guest gets. Never a ref, a Space, the link's label or a chat's name. */
 export type ShareSnapshot = {
@@ -521,5 +564,11 @@ export type ShareSnapshot = {
   seq: number;
   elements: CanvasElement[];
 };
-export type ShareSeq = { seq: number; mode: ShareMode; expiresAt: Date | null; expiresInSeconds: number | null };
-export type ShareChanges = Omit<CanvasChanges, "canvas"> & { canvas: { title: string; description: string } };
+/** `requests.version` moves when a request sent through the link changes. Only on a link that can ask. */
+export type ShareSeq = { seq: number; mode: ShareMode; expiresAt: Date | null; expiresInSeconds: number | null; requests?: { version: string } };
+/** `requests` is the marker alone, on a link that can ask. */
+export type ShareChanges = Omit<CanvasChanges, "canvas" | "requests"> & { canvas: { title: string; description: string }; requests?: { version: string } };
+
+// ── Requests (section 15) ────────────────────────────────────────────────────
+
+export type * from "./requests";

@@ -261,7 +261,7 @@ describe("MCP canvas tools", () => {
     // The list, the task page and search all find the canvas.
     const list = await run(client, "canvas_list", {});
     expect(text(list)).toMatch(
-      new RegExp(`^${ref} "Shop UI changes" \\(Shop\\) 4 frames, 11 elements, seq \\d+, changed \\d{4}-\\d{2}-\\d{2} by claude:shop\\. Before and after of every UI change$`),
+      new RegExp(`^${ref} "Shop UI changes" \\(Shop\\) 4 frames, 11 elements, 3 images \\(\\d+ KB\\), seq \\d+, changed \\d{4}-\\d{2}-\\d{2} by claude:shop\\. Before and after of every UI change$`),
     );
     expect((list.structuredContent as { items: unknown[] }).items).toHaveLength(1);
     expect(text(await run(client, "canvas_list", { task }))).toContain(`by claude:shop. frames: ${task}. Before and after`);

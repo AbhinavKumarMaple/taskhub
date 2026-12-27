@@ -7,7 +7,7 @@ import { useActionRunner } from "@/components/content/use-action";
 import { Button } from "@/components/ui/button";
 import { Chip } from "@/components/ui/chip";
 import { CopyButton } from "@/components/ui/copy-button";
-import { Dialog } from "@/components/ui/dialog";
+import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { Checkbox, Field, Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/misc";
@@ -32,6 +32,10 @@ import {
   linkCounts,
   linkTitle,
   openedPhrase,
+  purgedPhrase,
+  requestsNote,
+  requestsPhrase,
+  waitingRequests,
   withFrame,
   type CreateForm,
   type LastsKey,
@@ -55,12 +59,15 @@ export type ShareDialogProps = {
   onLinks: (links: LinkCounts) => void;
   /** Called after a revoke took images off the canvas. Without it the dialog refreshes the page. */
   onImagesRemoved?: () => void;
+  /** Called after requests of a link were removed, so the page reads its requests again. */
+  onRequestsChanged?: () => void;
   /** Says a sentence in the page's live region: "Link copied". */
   announce: (message: string) => void;
 };
 
 const ACCESS: { key: ShareMode; label: string }[] = [
   { key: "view", label: "Can view" },
+  { key: "ask", label: "Can ask" },
   { key: "edit", label: "Can edit" },
 ];
 
@@ -128,6 +135,9 @@ function LinkLasts({
   );
 }
 
+/** What removing a link's waiting requests does, in the menu's question and beside the revoke's checkbox. */
+const PURGE_TEXT = "Requests from this link that wait for your approval are deleted. Ones you approved that no chat has picked up yet are cancelled. A request a chat is working on stays.";
+
 const Problem = ({ children }: { children: ReactNode }) =>
   children ? (
     <p role="alert" className="text-[13px] text-danger">
@@ -138,12 +148,17 @@ const Problem = ({ children }: { children: ReactNode }) =>
 const Warning = ({ children }: { children: ReactNode }) =>
   children ? <p className="rounded-md bg-waiting-soft px-3 py-2 text-[13px] text-waiting-fg">{children}</p> : null;
 
-function LinkChips({ share }: { share: Pick<OwnerShare, "mode" | "frozen"> }) {
+function LinkChips({ share }: { share: Pick<OwnerShare, "mode" | "frozen" | "directRequests"> }) {
   return (
     <>
-      <Chip tone={share.mode === "edit" ? "waiting" : "neutral"} size="xs">
-        {share.mode === "edit" ? "Edit" : "View"}
+      <Chip tone={share.mode === "edit" ? "waiting" : share.mode === "ask" ? "accent" : "neutral"} size="xs">
+        {share.mode === "edit" ? "Edit" : share.mode === "ask" ? "Ask" : "View"}
       </Chip>
+      {share.directRequests && share.mode !== "view" && (
+        <Chip tone="waiting" size="xs" title="Requests through this link go to the chat without your approval">
+          No approval
+        </Chip>
+      )}
       {share.frozen && (
         <Chip tone="outline" size="xs" icon={<Snowflake className="size-3" aria-hidden />}>
           Frozen
@@ -177,7 +192,8 @@ export function CreateLinkForm({
   announce?: (message: string) => void;
 }) {
   const panels = usePanels();
-  const [form, setForm] = useState<CreateForm>({ mode: "view", lasts: DEFAULT_LASTS, label: "", freeze: false, versionId });
+  const [form, setForm] = useState<CreateForm>({ mode: "view", lasts: DEFAULT_LASTS, label: "", freeze: false, versionId, direct: false });
+  const note = requestsNote(versionId !== undefined ? "view" : form.mode, form.direct === true);
   const [atFrame, setAtFrame] = useState(false);
   const [newest, setMade] = useState<{ share: OwnerShare; url: string; copied: boolean } | null>(null);
   const made = newest && (isActive?.(newest.share.id) ?? true) ? newest : null;
@@ -187,6 +203,7 @@ export function CreateLinkForm({
   const accessId = useId();
   const labelId = useId();
   const pinned = versionId !== undefined;
+  const mayAsk = !pinned && form.mode !== "view";
 
   // The clipboard was refused: the URL is selected, so one key press copies it.
   useEffect(() => {
@@ -217,7 +234,8 @@ export function CreateLinkForm({
     const ok = await copying;
     onCreated(r.data);
     setMade({ share: r.share, url: full, copied: ok });
-    setForm((f) => ({ ...f, label: "" }));
+    // Direct delivery is chosen for one link at a time: the next link asks for approval again unless it is ticked again.
+    setForm((f) => ({ ...f, label: "", direct: false }));
     if (ok) {
       flashCopied();
       announce?.("Link copied");
@@ -257,6 +275,12 @@ export function CreateLinkForm({
         </div>
       )}
       <Warning>{editWarning(pinned ? "view" : form.mode, form.lasts)}</Warning>
+      {mayAsk && (
+        <div className="flex flex-col gap-2">
+          <Checkbox checked={form.direct === true} onChange={(e) => setForm((f) => ({ ...f, direct: e.target.checked }))} label="Send requests straight to the chat, without my approval" />
+          {note && (note.warn ? <Warning>{note.text}</Warning> : <p className="text-xs text-fg-subtle">{note.text}</p>)}
+        </div>
+      )}
       <Problem>{error}</Problem>
       <div className="flex flex-wrap items-center gap-3">
         <Button
@@ -305,6 +329,7 @@ function LinkFacts({ share, now }: { share: OwnerShare; now: Date }) {
     { text: expiryPhrase(share, now), at: share.status === "revoked" ? share.revokedAt : share.expiresAt },
     { text: openedPhrase(share.lastUsedAt, now), at: share.lastUsedAt },
     ...(edited ? [{ text: edited, at: share.lastWriteAt }] : []),
+    ...(share.status === "active" && requestsPhrase(share) ? [{ text: requestsPhrase(share) ?? "", at: null }] : []),
     ...(share.createdBy === "owner" ? [] : [{ text: `made by ${share.createdBy}`, at: share.createdAt }]),
   ];
   return (
@@ -408,11 +433,27 @@ function ActiveLink({
   archived: boolean;
   editing: EditField | null;
   onEdit: (field: EditField | null) => void;
-  onChanged: (data: SharesData) => void;
+  onChanged: (data: SharesData, notice?: string) => void;
   onRevoke: () => void;
   announce: (message: string) => void;
 }) {
   const title = linkTitle(share);
+  const panels = usePanels();
+  const { run, pending, error } = useActionRunner();
+  /** Asked before requests start to go to the chat unread, and before waiting requests are removed. */
+  const [confirming, setConfirming] = useState<"direct" | "purge" | null>(null);
+  const setDirect = async (direct: boolean) => {
+    if (!panels || pending) return;
+    const r = await run(() => panels.actions.updateShare(canvasRef, share.id, { directRequests: direct }, { refresh: false }), { inline: true });
+    setConfirming(null);
+    if (r) onChanged(r.data, direct ? "Requests through this link now go straight to the chat." : "Requests through this link wait for your approval again.");
+  };
+  const purge = async () => {
+    if (!panels || pending) return;
+    const r = await run(() => panels.actions.purgeShareRequests(canvasRef, share.id, { refresh: false }), { inline: true });
+    setConfirming(null);
+    if (r) onChanged(r.data, r.result.purgedRequests ? purgedPhrase(r.result.purgedRequests) : "No request of this link was waiting.");
+  };
   return (
     <li className="flex flex-col gap-2 py-2.5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -436,6 +477,15 @@ function ActiveLink({
               items={[
                 { label: "Change expiry", onSelect: () => onEdit("expiry") },
                 { label: share.label ? "Edit label" : "Add a label", onSelect: () => onEdit("label") },
+                ...(share.mode === "view"
+                  ? []
+                  : [
+                      "separator" as const,
+                      share.directRequests
+                        ? { label: "Ask for my approval first", onSelect: () => void setDirect(false) }
+                        : { label: "Send requests straight to the chat", onSelect: () => setConfirming("direct") },
+                      { label: "Remove waiting requests…", danger: true, onSelect: () => setConfirming("purge") },
+                    ]),
               ]}
             />
           )}
@@ -445,6 +495,26 @@ function ActiveLink({
         </div>
       </div>
       {editing && <LinkEditor key={editing} canvasRef={canvasRef} share={share} field={editing} onDone={onChanged} onCancel={() => onEdit(null)} />}
+      <Problem>{error}</Problem>
+      <ConfirmDialog
+        open={confirming === "direct"}
+        onClose={() => setConfirming(null)}
+        onConfirm={() => setDirect(true)}
+        title="Send requests straight to the chat?"
+        message={requestsNote(share.mode, true)?.text}
+        confirmLabel="Send without approval"
+        pending={pending}
+      />
+      <ConfirmDialog
+        open={confirming === "purge"}
+        onClose={() => setConfirming(null)}
+        onConfirm={purge}
+        title="Remove this link's waiting requests?"
+        message={PURGE_TEXT}
+        confirmLabel="Remove"
+        danger
+        pending={pending}
+      />
     </li>
   );
 }
@@ -469,12 +539,16 @@ function RevokeDialog({
   const panels = usePanels();
   const { run, pending, error } = useActionRunner();
   const [removeImages, setRemoveImages] = useState(false);
+  const [purgeRequests, setPurgeRequests] = useState(false);
   // Removing images changes elements, which an archived canvas does not allow.
   const offerImages = canRemoveImages(share) && !archived;
+  const waiting = waitingRequests(share);
+  // A view link sent no request. For the others the list only knows how many wait for approval, not how many were approved and not yet taken.
+  const offerPurge = share.mode !== "view";
 
   const revoke = async () => {
     if (!panels || pending || checking) return;
-    const r = await run(() => panels.actions.revokeShare(canvasRef, share.id, { removeImages: offerImages && removeImages }, { refresh: false }), { inline: true });
+    const r = await run(() => panels.actions.revokeShare(canvasRef, share.id, { removeImages: offerImages && removeImages, purgeRequests: offerPurge && purgeRequests }, { refresh: false }), { inline: true });
     if (r) onDone(r.result, r.data, offerImages && removeImages);
   };
 
@@ -508,6 +582,16 @@ function RevokeDialog({
             label={`Also remove the ${pluralize(share.images?.count ?? 0, "image")} added through this link (${formatBytes(share.images?.bytes ?? 0)})`}
           />
         )}
+        {offerPurge && (
+          <div className="flex flex-col gap-1">
+            <Checkbox
+              checked={purgeRequests}
+              onChange={(e) => setPurgeRequests(e.target.checked)}
+              label={`Also remove the requests from this link that no chat has picked up${waiting ? ` (${waiting} ${waiting === 1 ? "waits" : "wait"} for your approval)` : ""}`}
+            />
+            {purgeRequests && <p className="pl-6 text-xs text-fg-subtle">{PURGE_TEXT}</p>}
+          </div>
+        )}
         <Problem>{error}</Problem>
       </div>
     </Dialog>
@@ -519,7 +603,7 @@ function RevokeDialog({
  * link, copy it, see when it was last used, change it and turn it off. The shell opens it from the
  * Share button.
  */
-export function ShareDialog({ open, onClose, canvasRef, archived: knownArchived, currentFrame, onLinks, onImagesRemoved, announce }: ShareDialogProps) {
+export function ShareDialog({ open, onClose, canvasRef, archived: knownArchived, currentFrame, onLinks, onImagesRemoved, onRequestsChanged, announce }: ShareDialogProps) {
   const panels = usePanels();
   const router = useRouter();
   const [data, setData] = useState<SharesData | null>(null);
@@ -593,6 +677,7 @@ export function ShareDialog({ open, onClose, canvasRef, archived: knownArchived,
     take(next);
     setRevoking(null);
     setNotice(revokedNotice(result, asked));
+    if (result.purgedRequests) onRequestsChanged?.();
     // The images left the canvas with the link.
     if (!result.removedElements) return;
     if (onImagesRemoved) onImagesRemoved();
@@ -654,10 +739,12 @@ export function ShareDialog({ open, onClose, canvasRef, archived: knownArchived,
                     setNotice("");
                     setEditing(field ? { id: share.id, field } : null);
                   }}
-                  onChanged={(next) => {
+                  onChanged={(next, said) => {
                     take(next);
                     setEditing(null);
-                    setNotice("Link changed.");
+                    setNotice(said ?? "Link changed.");
+                    // Requests were removed, or how they travel changed: the page's own list follows.
+                    if (said) onRequestsChanged?.();
                   }}
                   onRevoke={() => askRevoke(share.id)}
                   announce={announce}

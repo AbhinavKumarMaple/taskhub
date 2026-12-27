@@ -200,9 +200,17 @@ describe("chatActor", () => {
     expect(chatActor("GUEST:reviewer")).toBe("chat:GUEST:reviewer");
   });
 
+  it("reserves the bare words a request thread uses for the owner and a guest", () => {
+    // A request names who closed it and who replied: `owner`, `guest`, or a chat. A chat cannot take the first two.
+    expect(chatActor("guest")).toBe("chat:guest");
+    expect(chatActor("Guest")).toBe("chat:Guest");
+    expect(chatActor("the owner")).toBe("chat:the owner");
+    expect(chatActor("The  Owner")).toBe("chat:The  Owner");
+  });
+
   it("leaves other names alone", () => {
     expect(chatActor("claude:shop")).toBe("claude:shop");
-    expect(chatActor("guest")).toBe("guest");
+    expect(chatActor("guests")).toBe("guests");
     expect(chatActor("owners")).toBe("owners");
     expect(chatActor("  ")).toBe("chat");
     expect(chatActor(null)).toBe("chat");

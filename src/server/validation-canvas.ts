@@ -39,6 +39,11 @@ import {
   MAX_OPS_PER_BATCH,
   MAX_PIE_LABELS,
   MAX_PROPS_BYTES,
+  MAX_REQUEST_BODY,
+  MAX_REQUEST_ELEMENTS,
+  MAX_REQUEST_REFS,
+  MAX_REQUEST_REPLY,
+  MAX_REQUEST_RESOLUTION,
   MAX_SEQ,
   MAX_SHAPE_LABEL,
   MAX_SHARE_LABEL,
@@ -80,6 +85,14 @@ import {
   type RemoveOp,
   type SetOp,
 } from "@/lib/canvas/types";
+import {
+  AGENT_REQUEST_STATUSES,
+  cleanRequestText,
+  IDEMPOTENCY_KEY_PATTERN,
+  REQUEST_REF_PATTERN,
+  REQUEST_STATUSES,
+  type AgentRequestStatus,
+} from "@/lib/canvas/requests";
 import { SPACE_COLORS } from "@/lib/types";
 import { AppError, Invalid, isAppError } from "./errors";
 import { taskRef } from "./validation";
@@ -867,21 +880,25 @@ export const createShareInput = z
     ...expiryFields,
     freeze: z.boolean().optional(),
     versionId: z.number().int().min(1).optional(),
+    directRequests: z.boolean().optional(),
   })
   .transform((s, ctx) => {
     if (s.freeze && s.versionId !== undefined) ctx.addIssue({ code: "custom", message: "Send freeze or version_id, not both." });
-    if ((s.freeze || s.versionId !== undefined) && s.mode === "edit")
+    if ((s.freeze || s.versionId !== undefined) && s.mode !== undefined && s.mode !== "view")
       ctx.addIssue({ code: "custom", message: "a frozen link can only be view" });
-    const { mode, label, freeze, versionId } = s;
-    return { mode, label, freeze, versionId, ...(parseExpiry(s, ctx, false) as { expiresIn?: number; expiresAt?: Date }) };
+    if (s.directRequests && (s.mode ?? "view") === "view")
+      ctx.addIssue({ code: "custom", message: "direct_requests needs an ask or edit link." });
+    const { mode, label, freeze, versionId, directRequests } = s;
+    return { mode, label, freeze, versionId, directRequests, ...(parseExpiry(s, ctx, false) as { expiresIn?: number; expiresAt?: Date }) };
   });
 export type CreateShareInput = {
-  mode?: "view" | "edit";
+  mode?: "view" | "ask" | "edit";
   label?: string;
   expiresIn?: number;
   expiresAt?: Date | string;
   freeze?: boolean;
   versionId?: number;
+  directRequests?: boolean;
 };
 
 /**
@@ -889,13 +906,26 @@ export type CreateShareInput = {
  * service can refuse a value that differs from the stored one, where dropping it would look like a success.
  */
 export const updateShareInput = z
-  .object({ label: text(MAX_SHARE_LABEL).optional(), ...expiryFields, mode: z.unknown().optional(), frozen: z.unknown().optional() })
+  .object({
+    label: text(MAX_SHARE_LABEL).optional(),
+    ...expiryFields,
+    mode: z.unknown().optional(),
+    frozen: z.unknown().optional(),
+    directRequests: z.boolean().optional(),
+  })
   .transform((s, ctx) => {
-    return { label: s.label, mode: s.mode, frozen: s.frozen, ...parseExpiry(s, ctx, true) };
+    return { label: s.label, mode: s.mode, frozen: s.frozen, directRequests: s.directRequests, ...parseExpiry(s, ctx, true) };
   });
-export type UpdateShareInput = { label?: string; expiresIn?: number; expiresAt?: Date | string | null; mode?: unknown; frozen?: unknown };
+export type UpdateShareInput = {
+  label?: string;
+  expiresIn?: number;
+  expiresAt?: Date | string | null;
+  mode?: unknown;
+  frozen?: unknown;
+  directRequests?: boolean;
+};
 
-export const revokeShareInput = z.object({ removeImages: bool.optional() }).default({});
+export const revokeShareInput = z.object({ removeImages: bool.optional(), purgeRequests: bool.optional() }).default({});
 
 const formNumber = z.union([z.number(), z.string().trim().regex(/^-?\d+(\.\d+)?$/)]).transform(Number);
 
@@ -911,3 +941,91 @@ export const guestUploadInput = z
   })
   .refine((u) => (u.x === undefined) === (u.y === undefined), "send both x and y, or neither");
 export type GuestUploadInput = z.input<typeof guestUploadInput>;
+
+// ── Requests (section 15) ────────────────────────────────────────────────────
+
+export const requestRef = z
+  .string()
+  .trim()
+  .toUpperCase()
+  .regex(REQUEST_REF_PATTERN, "must look like RQ-7");
+
+const idempotencyKey = z.string().regex(IDEMPOTENCY_KEY_PATTERN, "must be 8 to 64 letters, digits, dashes or underscores.");
+const elementIds = z
+  .array(elementId)
+  .max(MAX_REQUEST_REFS, `can name at most ${MAX_REQUEST_REFS} elements.`)
+  .transform((ids) => [...new Set(ids)]);
+const taskRefs = z
+  .array(taskField)
+  .max(MAX_REQUEST_REFS, `can name at most ${MAX_REQUEST_REFS} tasks.`)
+  .transform((refs) => [...new Set(refs)]);
+
+/** Text a person wrote on a request, cleaned of control characters before it is measured and stored. */
+const requestNote = (max: number) => z.string().transform(cleanRequestText).pipe(text(max));
+const requestBody = (max: number) => z.string().transform(cleanRequestText).pipe(requiredText(max));
+
+/** `elements` empty or left out asks about the whole canvas. */
+export const createRequestInput = z.object({
+  body: requestBody(MAX_REQUEST_BODY),
+  elements: z
+    .array(elementId)
+    .max(MAX_REQUEST_ELEMENTS, `can name at most ${MAX_REQUEST_ELEMENTS} elements.`)
+    .transform((ids) => [...new Set(ids)])
+    .default([]),
+  idempotencyKey,
+});
+export type CreateRequestInput = { body: string; elements?: string[]; idempotencyKey: string };
+
+export const editRequestInput = z.object({ body: requestBody(MAX_REQUEST_BODY) });
+/**
+ * `seen` is the `updatedAt` of the request as the owner's page showed it. The approval is refused
+ * when the request changed after that, so the owner never sends a text they did not read.
+ */
+export const approveRequestInput = z.object({
+  body: requestBody(MAX_REQUEST_BODY).optional(),
+  seen: z
+    .union([z.date(), z.string().refine((v) => z.iso.datetime({ offset: true }).safeParse(v).success, "must be the request's updatedAt, an ISO time.")], {
+      error: "is required: send the request's updatedAt as you read it.",
+    })
+    .transform((v) => (v instanceof Date ? v : new Date(v))),
+});
+export const closeRequestInput = z.object({ reason: requestNote(MAX_REQUEST_RESOLUTION).optional() }).default({});
+
+export const replyRequestInput = z.object({
+  body: requestBody(MAX_REQUEST_REPLY),
+  tasks: taskRefs.optional(),
+  elements: elementIds.optional(),
+});
+export type ReplyRequestInput = { body: string; tasks?: string[]; elements?: string[] };
+
+/** What a chat sets: `working`, `done` with a `summary`, `declined` with a `reason`, or `released`. */
+export const agentStatusInput = z
+  .object({
+    status: z.enum(AGENT_REQUEST_STATUSES),
+    summary: requestNote(MAX_REQUEST_RESOLUTION).optional(),
+    reason: requestNote(MAX_REQUEST_RESOLUTION).optional(),
+    tasks: taskRefs.optional(),
+    elements: elementIds.optional(),
+  })
+  .superRefine((s, ctx) => {
+    if (s.status === "done" && !s.summary) ctx.addIssue({ code: "custom", message: "done needs a summary of what changed.", path: ["summary"] });
+    if (s.status === "declined" && !s.reason) ctx.addIssue({ code: "custom", message: "declined needs a reason.", path: ["reason"] });
+  });
+export type AgentStatusInput = { status: AgentRequestStatus; summary?: string; reason?: string; tasks?: string[]; elements?: string[] };
+
+export const REQUEST_LIST_STATUSES = ["waiting", "open", "all", ...REQUEST_STATUSES] as const;
+const sinceTime = z
+  .union([z.date(), z.string().refine((v) => z.iso.datetime({ offset: true }).safeParse(v).success, "must be an ISO time with a zone.")])
+  .transform((v) => (v instanceof Date ? v : new Date(v)));
+
+/** `status` defaults to `waiting`: the requests a chat can take now. */
+export const listRequestsInput = z
+  .object({
+    status: stringOrList.pipe(z.array(z.enum(REQUEST_LIST_STATUSES))).optional(),
+    canvas: canvasRef.optional(),
+    since: sinceTime.optional(),
+    spaces: stringOrList.optional(),
+    limit: z.union([z.number(), z.string().regex(/^\d{1,4}$/)]).transform(Number).pipe(z.number().int().min(1).max(200)).optional(),
+  })
+  .default({});
+export type ListRequestsInput = z.input<typeof listRequestsInput>;

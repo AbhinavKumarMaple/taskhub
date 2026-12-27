@@ -334,7 +334,7 @@ describe("createShare", () => {
     await expect(svc.updateShare(OWNER, ref, share.id, { label: "Old" })).rejects.toMatchObject(archived);
     await expect(svc.revokeShare(OWNER, ref, share.id, { removeImages: true })).rejects.toMatchObject(archived);
     expect((await svc.listShares(OWNER, ref)).map((s) => s.status)).toEqual(["active"]);
-    expect(await svc.revokeShare(OWNER, ref, share.id)).toEqual({ id: share.id, revoked: true, removedElements: 0, removedAssets: 0 });
+    expect(await svc.revokeShare(OWNER, ref, share.id)).toEqual({ id: share.id, revoked: true, removedElements: 0, removedAssets: 0, purgedRequests: 0 });
     expect((await svc.listShares(OWNER, ref))[0].status).toBe("revoked");
   });
 
@@ -605,7 +605,7 @@ describe("listShares, updateShare and revokeShare", () => {
     const now = new Date();
     const share = await editLink(ref);
     const resolved = await open(share, now);
-    expect(await svc.revokeShare(OWNER, ref, share.id, {}, after(now, SECOND))).toEqual({ id: share.id, revoked: true, removedElements: 0, removedAssets: 0 });
+    expect(await svc.revokeShare(OWNER, ref, share.id, {}, after(now, SECOND))).toEqual({ id: share.id, revoked: true, removedElements: 0, removedAssets: 0, purgedRequests: 0 });
     expect((await summaries(ref))[0]).toBe(`Revoked the edit link "Design review" of ${ref}`);
     await expect(open(share, after(now, 2 * SECOND))).rejects.toMatchObject(GONE);
     // A request that resolved just before the revoke cannot write after it.
@@ -688,7 +688,7 @@ describe("listShares, updateShare and revokeShare", () => {
 
     const res = await svc.revokeShare(OWNER, ref, share.id, { removeImages: true });
     // lone, shared and the comparison go, with the connector that ended on lone, and the other link's copy of lone.
-    expect(res).toEqual({ id: share.id, revoked: true, removedElements: 5, removedAssets: 2 });
+    expect(res).toEqual({ id: share.id, revoked: true, removedElements: 5, removedAssets: 2, purgedRequests: 0 });
     expect([...(await liveById(ref)).keys()].sort()).toEqual(["checkout-flow", "co-why", others.id, "own", "stays"].sort());
     expect(await assetRow(lone.asset)).toBeUndefined();
     expect(await assetRow(moved.asset)).toBeUndefined();
@@ -700,7 +700,7 @@ describe("listShares, updateShare and revokeShare", () => {
 
     // A view link has uploaded nothing, and a link without images removes nothing.
     const view = await svc.createShare(OWNER, ref);
-    expect(await svc.revokeShare(OWNER, ref, view.id, { removeImages: true })).toEqual({ id: view.id, revoked: true, removedElements: 0, removedAssets: 0 });
+    expect(await svc.revokeShare(OWNER, ref, view.id, { removeImages: true })).toEqual({ id: view.id, revoked: true, removedElements: 0, removedAssets: 0, purgedRequests: 0 });
     const empty = await editLink(ref);
     expect(await svc.revokeShare(OWNER, ref, empty.id, { removeImages: true })).toMatchObject({ removedElements: 0, removedAssets: 0 });
     // Without the flag the other link's image stays where it is.
@@ -836,12 +836,18 @@ describe("what a share shows", () => {
 
     await ops(claude, ref, [{ op: "remove", id: "mine" }]);
     const feed = await svc.shareChanges(await open(share, at), 0);
-    expect(Object.keys(feed).sort()).toEqual(["canvas", "elements", "removed", "reset", "seq"]);
+    // An edit link can ask, so its feed carries the marker of its own requests, a hash that names nothing. A view link's has none.
+    expect(Object.keys(feed).sort()).toEqual(["canvas", "elements", "removed", "requests", "reset", "seq"]);
+    expect(feed.requests).toEqual({ version: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/) });
+    expect(feed.requests).toEqual((await svc.shareSeq(await open(share, at), at)).requests);
+    const viewOnly = await svc.createShare(OWNER, ref, { mode: "view", expiresIn: 3600 }, now);
+    expect(Object.keys(await svc.shareChanges(await open(viewOnly, at), 0)).sort()).toEqual(["canvas", "elements", "removed", "reset", "seq"]);
     expect(feed.canvas).toEqual({ title: "Shop UI changes for the shop", description: "Before and after of each change." });
     expect(feed.removed).toEqual([{ id: "mine", seq: feed.seq, by: "chat" }]);
 
     const seq = await svc.shareSeq(await open(share, at), at);
-    expect(seq).toEqual({ seq: feed.seq, mode: "edit", expiresAt: share.expiresAt, expiresInSeconds: 3000 });
+    // An edit link can ask, so its seq also carries the marker of its requests (15.6): an opaque string.
+    expect(seq).toEqual({ seq: feed.seq, mode: "edit", expiresAt: share.expiresAt, expiresInSeconds: 3000, requests: { version: expect.stringMatching(/^[A-Za-z0-9_-]{16}$/) } });
     for (const out of [snap, feed, seq, res]) {
       const text = JSON.stringify(out);
       for (const secret of [ref, space.id, space.key, space.name, "claude:shop", "Private note", share.id]) expect(text).not.toContain(secret);

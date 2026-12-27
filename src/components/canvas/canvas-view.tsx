@@ -9,7 +9,7 @@ import type { SeenView } from "@/lib/canvas/seen";
 import { ELEMENT_KINDS, isPersonActor, type ElementKind } from "@/lib/canvas/types";
 import { formatDay } from "./elements/shared";
 import { SeenTracker, uncovered, type SeenFeeder } from "./seen-tracker";
-import { TransportError, type CanvasTransport, type ShareState } from "./transport";
+import { TransportError, type CanvasTransport, type RequestsMarker, type ShareState } from "./transport";
 
 /**
  * The script of the static view (docs/canvas/SPEC.md 8.4, 8.18 and 9.1): zoom, the saved view
@@ -408,6 +408,11 @@ class ViewStore implements ViewApi, SeenFeeder {
     };
   }
 
+  /** Where the content's top left corner is on the canvas: a row's box is measured from it. */
+  contentOrigin(): Point {
+    return this.origin;
+  }
+
   private apply(v: Viewport) {
     const s = this.scroller;
     if (!s || !this.root) return;
@@ -678,6 +683,8 @@ export type PollStatus = {
   share: ShareState | null;
   /** `performance.now()` when the last share state arrived, to count its seconds down from. */
   shareAt: number;
+  /** What the last poll said about the requests of the canvas (section 15): the list is read again when its `version` moves. */
+  requests: RequestsMarker | null;
 };
 
 const ACTIVE_MS = 10_000;
@@ -693,7 +700,7 @@ const SAME_SEQ_RETRY = 30_000;
  */
 export function useSeqPolling(transport: CanvasTransport, shown: { seq: number; archived: boolean }, share: ShareState | null): PollStatus {
   const router = useRouter();
-  const [status, setStatus] = useState<PollStatus>(() => ({ signedOut: false, paused: false, gone: false, share, shareAt: 0 }));
+  const [status, setStatus] = useState<PollStatus>(() => ({ signedOut: false, paused: false, gone: false, share, shareAt: 0, requests: null }));
   const current = useRef(shown);
   useEffect(() => {
     current.current = shown;
@@ -727,7 +734,10 @@ export function useSeqPolling(transport: CanvasTransport, shown: { seq: number; 
       try {
         const r = await transport.seq();
         if (stopped) return;
-        setStatus((s) => (r.share ? { ...s, signedOut: false, share: { ...s.share, ...r.share }, shareAt: performance.now() } : s.signedOut ? { ...s, signedOut: false } : s));
+        setStatus((s) => {
+          const next = r.share ? { ...s, signedOut: false, share: { ...s.share, ...r.share }, shareAt: performance.now() } : s.signedOut ? { ...s, signedOut: false } : s;
+          return r.requests && !sameMarker(next.requests, r.requests) ? { ...next, requests: r.requests } : next;
+        });
         const now = current.current;
         const differs = r.seq !== now.seq || r.archived !== now.archived;
         if (differs && (asked.seq !== r.seq || Date.now() - asked.at > SAME_SEQ_RETRY)) {
@@ -771,6 +781,11 @@ export function useSeqPolling(transport: CanvasTransport, shown: { seq: number; 
   }, [transport, router, frozen]);
 
   return status;
+}
+
+/** True when a poll said nothing new about the requests, so the page does not render for it. */
+function sameMarker(a: RequestsMarker | null, b: RequestsMarker): boolean {
+  return a !== null && a.version === b.version && a.presence?.state === b.presence?.state && a.presence?.actor === b.presence?.actor;
 }
 
 /** `claude:shop changed 3 elements in Checkout` */

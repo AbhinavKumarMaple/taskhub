@@ -1,6 +1,6 @@
 "use client";
 
-import { Archive, ChevronRight, ExternalLink, Folder, FolderInput, FolderMinus, Link2, MoreHorizontal, Pencil, Plus, Presentation, RotateCcw, X } from "lucide-react";
+import { Archive, ArrowDownWideNarrow, ChevronRight, ExternalLink, Folder, FolderInput, FolderMinus, Link2, MoreHorizontal, Pencil, Plus, Presentation, RotateCcw, X } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import { useId, useMemo, useState, useSyncExternalStore } from "react";
@@ -12,10 +12,10 @@ import {
   renameFolderAction,
   restoreCanvasAction,
 } from "@/app/(app)/canvases/actions";
-import { ArchivedChip, defaultSpaceId, ListToolbar, SpaceSelect } from "@/components/content/shared";
+import { ArchivedChip, defaultSpaceId, ListToolbar, SpaceSelect, toggleLinkClass } from "@/components/content/shared";
 import { useActionRunner } from "@/components/content/use-action";
 import { Button, buttonClass } from "@/components/ui/button";
-import { SpaceDot } from "@/components/ui/chip";
+import { Chip, SpaceDot } from "@/components/ui/chip";
 import { ConfirmDialog, Dialog } from "@/components/ui/dialog";
 import { DropdownMenu } from "@/components/ui/dropdown-menu";
 import { Field, Input, Textarea } from "@/components/ui/input";
@@ -23,11 +23,13 @@ import { EmptyState, PageHeader, RelTime } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
 import { folderKey, folderNames, groupCanvases, hasFolders, NO_FOLDER, NO_FOLDER_LABEL, normalizeFolder, sameFolder, type FolderGroup } from "@/lib/canvas/folders";
-import { formatBytes, formatLimit, MAX_DESCRIPTION, MAX_FOLDER, MAX_TITLE } from "@/lib/canvas/limits";
+import { MAX_DESCRIPTION, MAX_FOLDER, MAX_TITLE } from "@/lib/canvas/limits";
+import { bySize, formatSize, groupsBySize, type StorageView } from "@/lib/canvas/storage";
 import { pluralize } from "@/lib/format";
 import { canvasHref, withParams } from "@/lib/nav";
-import type { CanvasFolder, CanvasSummary, ImageStorage, SpaceRef } from "@/lib/types";
+import type { CanvasFolder, CanvasSummary, SpaceRef } from "@/lib/types";
 import { FolderField } from "./folder-field";
+import { StorageBar } from "./storage-bar";
 import { badgeFor, UnseenBadge, useSeenIndex } from "./unseen-badge";
 
 type Props = {
@@ -40,19 +42,20 @@ type Props = {
   filtered: boolean;
   /** `?folder=`: only this folder is listed. `none` means the canvases in no folder. */
   folder: string | null;
-  /** Bytes used by images in every Space. Null while other Spaces are hidden: the total is theirs too. */
-  storage: ImageStorage | null;
+  /** The storage figures this page may show: the focused Space's own, and the total unless other Spaces are hidden. */
+  storage: StorageView | null;
 };
 
-/** The image store is nearly full above this share of its limit. */
-const STORAGE_WARN = 0.8;
+/** The images a canvas, a folder or a Space uses: `12 images, 4.2 MB`. */
+const imagesText = (count: number, bytes: number) => `${pluralize(count, "image")}, ${formatSize(bytes)}`;
 
-function StorageLine({ storage }: { storage: ImageStorage }) {
-  const used = storage.attachmentBytes + storage.canvasAssetBytes;
+/** The sum of the rows under a heading. An image used on two of them counts twice, as the page says. */
+function SizeSum({ canvases }: { canvases: readonly CanvasSummary[] }) {
+  const bytes = canvases.reduce((n, c) => n + c.imageBytes, 0);
+  if (bytes === 0) return null;
   return (
-    <span className={cn(used > storage.limitBytes * STORAGE_WARN && "font-medium text-waiting-fg")}>
-      Images: {formatBytes(used)} of {formatLimit(storage.limitBytes)}
-      {storage.linkAssetBytes > 0 && `, of which ${formatBytes(storage.linkAssetBytes)} came through links`}
+    <span className="text-xs font-normal tabular-nums text-fg-subtle" title="Images used by the canvases listed here">
+      {formatSize(bytes)}
     </span>
   );
 }
@@ -115,9 +118,13 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
   // What this browser has not seen on each canvas it has opened (8.18): a dot on the row, the folder and the Space.
   const seenIndex = useSeenIndex();
   const canCreate = spaces.length > 0;
-  const groups = useMemo(() => groupCanvases(canvases), [canvases]);
+  // `?sort=size`: inside each folder the largest canvas comes first. Without it, the newest change does.
+  const sizeSorted = sp.get("sort") === "size";
+  // By size, what takes the room comes first at every level: Spaces, folders, then canvases.
+  const groups = useMemo(() => (sizeSorted ? groupsBySize(groupCanvases(bySize(canvases))) : groupCanvases(canvases)), [canvases, sizeSorted]);
   // A filter shows what it found: no folder stays closed over a match.
-  const allOpen = filtered || folder !== null;
+  // A closed folder would hide the rows the sort is there to show.
+  const allOpen = filtered || folder !== null || sizeSorted;
   const folderLabel = folder === null ? null : folderKey(folder) === NO_FOLDER ? NO_FOLDER_LABEL : normalizeFolder(folder);
 
   const copyLink = async (ref: string) => {
@@ -183,11 +190,20 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
             </Link>
             {/* Above the row's link, which covers the whole row: the mark's tooltip stays reachable. */}
             {!c.archivedAt && <UnseenBadge className="relative z-10" badge={badgeFor(seenIndex, [c])} />}
+            {/* What guests of a share link asked and the owner has not approved yet (docs/canvas/SPEC.md 15.12). */}
+            {!c.archivedAt && c.pendingRequests > 0 && (
+              <Chip tone="waiting" size="xs" className="relative z-10" title={`${pluralize(c.pendingRequests, "request")} from a share link ${c.pendingRequests === 1 ? "waits" : "wait"} for your approval`}>
+                {c.pendingRequests} to approve
+              </Chip>
+            )}
             {c.archivedAt && <ArchivedChip />}
           </div>
           <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted @max-5xl:mt-1.5 @5xl:shrink-0 @5xl:flex-nowrap @5xl:gap-4">
             <span className="shrink-0 tabular-nums @5xl:w-40">
               {pluralize(c.frameCount, "frame")}, {pluralize(c.elementCount, "element")}
+            </span>
+            <span className={cn("shrink-0 tabular-nums @5xl:w-36", c.imageCount === 0 && "text-fg-subtle")}>
+              {c.imageCount === 0 ? "No images" : imagesText(c.imageCount, c.imageBytes)}
             </span>
             <span className="min-w-0 truncate @5xl:w-52">
               changed <RelTime date={c.updatedAt} /> by {c.updatedBy}
@@ -214,14 +230,23 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
     <div>
       <PageHeader
         title="Canvases"
-        description={storage ? <StorageLine storage={storage} /> : undefined}
         actions={
           <Button variant="primary" icon={<Plus className="size-3.5" />} onClick={() => setCreating({})} disabled={!canCreate}>
             New canvas
           </Button>
         }
       />
+      {storage && <StorageBar view={storage} />}
       <ListToolbar placeholder="Filter canvases">
+        <Link
+          href={withParams(sp, { sort: sizeSorted ? null : "size" }, pathname)}
+          scroll={false}
+          aria-pressed={sizeSorted}
+          className={toggleLinkClass(sizeSorted)}
+        >
+          <ArrowDownWideNarrow className="size-3.5" aria-hidden />
+          {sizeSorted ? "Sorted by size" : "Sort by size"}
+        </Link>
         {folderLabel !== null && (
           <Link
             href={withParams(sp, { folder: null }, pathname)}
@@ -269,6 +294,7 @@ export function CanvasesView({ canvases, folders, spaces, selectedSpace, archive
                   <SpaceDot color={g.space.color} />
                   <span className="min-w-0 truncate">{g.space.name}</span>
                   <span className="text-xs font-normal tabular-nums text-fg-subtle">{g.total}</span>
+                  <SizeSum canvases={g.folders.flatMap((f) => f.canvases)} />
                   {!archived && <UnseenBadge variant="pill" badge={badgeFor(seenIndex, g.folders.flatMap((f) => f.canvases))} />}
                 </h2>
               )}
@@ -364,6 +390,7 @@ function FolderSection({
       <Folder className="size-3.5 shrink-0 text-fg-subtle" aria-hidden />
       <span className={cn("min-w-0 truncate", !folder.name && "text-fg-muted")}>{name}</span>
       <span className="text-xs font-normal tabular-nums text-fg-subtle">{folder.canvases.length}</span>
+      <SizeSum canvases={folder.canvases} />
       <UnseenBadge variant="pill" badge={unseen} />
     </>
   );

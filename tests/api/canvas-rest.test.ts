@@ -131,7 +131,13 @@ describe.each(CALLERS)("every route of section 6 with %s", (_who, asOwner) => {
     expect(renamed).toMatchObject({ status: 200, body: { ref, title: "Shop UI and flows", description: "Before and after of every UI change", updatedBy: actor } });
     expect((await call(canvasRoute.PATCH, "PATCH", `/canvases/${ref}`, { ...at, body: { title: "" } })).status).toBe(400);
 
-    expect(await call(seqRoute.GET, "GET", `/canvases/${ref}/seq`, at)).toEqual({ status: 200, body: { seq: 1, archivedAt: null } });
+    // The owner also gets the marker of the canvas's requests (15.6). A chat gets `seq` and `archivedAt` alone.
+    const noChat = { state: "none", connected: false, actor: null, seenAt: null };
+    expect(await call(seqRoute.GET, "GET", `/canvases/${ref}/seq`, at)).toEqual(
+      at.owner
+        ? { status: 200, body: { seq: 1, archivedAt: null, requests: { version: "0.0.0", pendingApproval: 0, open: 0, presence: noChat } } }
+        : { status: 200, body: { seq: 1, archivedAt: null } },
+    );
 
     // Not archived yet: the owner is told to archive first [5], a chat is refused outright.
     const early = await call(canvasRoute.DELETE, "DELETE", `/canvases/${ref}`, at);
@@ -473,7 +479,7 @@ describe.each(CALLERS)("every route of section 6 with %s", (_who, asOwner) => {
     expect(longer).toMatchObject({ status: 200, body: { id, label: "Design review", url: `http://localhost/share/${token}` } });
     expect(new Date(longer.body.expiresAt).getTime() - Date.now()).toBeGreaterThan(7190_000);
     expect(unknown.status).toBe(404);
-    expect(revoked).toEqual({ status: 200, body: { id, revoked: true, removedElements: 0, removedAssets: 0 } });
+    expect(revoked).toEqual({ status: 200, body: { id, revoked: true, removedElements: 0, removedAssets: 0, purgedRequests: 0 } });
     const after = await call(sharesRoute.GET, "GET", path, at);
     expect(after.body.find((s: { id: string }) => s.id === id)).toMatchObject({ status: "revoked", revokedAt: expect.any(String) });
     // A frozen edit link, and a permanent link asked for in a way the stored one cannot follow.

@@ -170,6 +170,9 @@ function SelectionBar({ ctrl }: { ctrl: EditorController }) {
               Colour
             </Button>
           )}
+          <Button size="sm" variant="ghost" className="pointer-coarse:h-10" onClick={ctrl.requestAsk}>
+            Ask
+          </Button>
           <Button size="sm" variant="ghost" className="pointer-coarse:h-10" onClick={ctrl.showInspector}>
             Details
           </Button>

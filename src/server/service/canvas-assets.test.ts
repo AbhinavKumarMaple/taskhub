@@ -428,7 +428,7 @@ describe("the shared image store", () => {
     await (await getDb()).insert(canvasShares).values({ id: shareId, canvasId: canvas.id, mode: "edit", createdBy: "owner" });
     await fakeAsset(space.id, BIG + 7, { shareId });
 
-    expect(await svc.getImageStorage(OWNER)).toEqual({
+    expect(await svc.getImageStorage(OWNER)).toMatchObject({
       attachmentBytes: before.attachmentBytes + shot.length,
       canvasAssetBytes: before.canvasAssetBytes + file.length + BIG + 7,
       linkAssetBytes: before.linkAssetBytes + BIG + 7,

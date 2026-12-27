@@ -64,9 +64,10 @@ describe("MCP endpoint", () => {
       "activity", "statistics",
       "canvas_list", "canvas_create", "canvas_view", "canvas_edit", "canvas_frame_set", "canvas_compare", "canvas_asset", "canvas_share",
       "canvas_version",
+      "request_list", "request_view", "request_claim", "request_reply", "request_update",
     ].sort();
     expect(names).toEqual(expected);
-    expect(names).toHaveLength(42);
+    expect(names).toHaveLength(47);
     const taskCreate = tools.find((t) => t.name === "task_create")!;
     expect(Object.keys(taskCreate.inputSchema.properties ?? {})).toEqual(
       expect.arrayContaining(["space_key", "actor", "title", "parent", "acceptance_criteria"]),

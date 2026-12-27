@@ -543,3 +543,10 @@ g[data-cv-line][data-cv-seen] > .cv-line-halo {
     transition: none;
   }
 }
+/* While a rectangle is dragged over the static view to select elements for a request
+   (docs/canvas/SPEC.md 15.9), the drag selects no text. */
+[data-cv-selecting],
+[data-cv-selecting] * {
+  user-select: none;
+  -webkit-user-select: none;
+}

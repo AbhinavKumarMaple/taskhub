@@ -382,3 +382,43 @@ export async function runExport(req: ExportRequest): Promise<ExportOutcome> {
     return { ok: false, reason: e instanceof Error && e.message ? e.message : "The export did not finish." };
   }
 }
+
+export type SnapshotRequest = Pick<ExportRequest, "elements" | "scope" | "theme" | "assetUrl" | "credentials" | "title"> & {
+  /** The longer side of the picture, in pixels, at most. */
+  maxSide: number;
+  /** The picture is made smaller until it is under this many bytes. */
+  maxBytes: number;
+  /** Ends the drawing early: the answer is then null. Checked between its steps. */
+  signal?: AbortSignal;
+};
+
+/**
+ * A small PNG of a scope, as bytes: the picture a request carries of what it is about (section 15).
+ * Drawn by the same code as an export and never downloaded. Null when there is nothing to draw, or
+ * when the browser cannot make it small enough: a request is then sent without a picture.
+ */
+export async function renderSnapshot(req: SnapshotRequest): Promise<{ blob: Blob; width: number; height: number } | null> {
+  const plan = planExport(req.elements, req.scope);
+  if (!plan) return null;
+  try {
+    const limit = pngPixelLimit();
+    const palette = exportPalette(req.theme);
+    const boxes = assetBoxes(req.elements, plan.only);
+    let scale = Math.min(1, req.maxSide / Math.max(1, plan.bounds.w, plan.bounds.h));
+    // The images are fetched once, at the first and largest size, and drawn again as they are in the smaller passes.
+    let assets: Map<number, ExportAsset | null> | null = null;
+    for (let i = 0; i < 3; i++) {
+      if (req.signal?.aborted) return null;
+      const size = pngSize(plan.bounds, scale, limit);
+      assets ??= await loadAssets(boxes, { ...req, format: "png", scale: 1, background: "theme", fileName: "" }, size.scale);
+      if (req.signal?.aborted) return null;
+      const svg = exportSvg(req.elements, assets, plan.bounds, { palette, background: palette.bg, only: plan.only, scale: size.scale, title: req.title, localDays: true });
+      const png = await toPng(svg, size, true);
+      if (png.blob.size <= req.maxBytes) return { blob: png.blob, width: png.size.width, height: png.size.height };
+      scale = size.scale / 2;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}

@@ -169,6 +169,8 @@ export type EditorHost = {
   showInspector(): void;
   /** Opens the page's Export dialog on the selection or on one frame (8.19). */
   exportRequest(ask: ExportAsk): void;
+  /** Opens the page's "Ask the chat" composer on the selection (section 15). */
+  askRequest(): void;
 };
 
 /** What the context menu asks the Export dialog to start with. */
@@ -1749,6 +1751,7 @@ export class EditorController implements ViewApi, SeenFeeder {
   };
   showInspector = () => this.host.showInspector();
   requestExport = (ask: ExportAsk) => this.host.exportRequest(ask);
+  requestAsk = () => this.host.askRequest();
   announce = (text: string) => this.host.say(text);
   backToContent = () => this.fitAll();
 

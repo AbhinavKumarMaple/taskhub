@@ -19,11 +19,12 @@ import {
   MAX_TOTAL_ATTACHMENT_BYTES,
   ORPHAN_ASSET_HOURS,
 } from "@/lib/canvas/limits";
-import type { Access, AssetFileResult, AssetType, CanvasAsset, CanvasAssetUse, ImageStorage } from "@/lib/types";
-import { cleanName, ImageStorageFull, imageSize, imageStoreBytes, lockImageStore, sniffImage, totalImageBytes } from "./attachments";
+import type { Access, AssetFileResult, AssetType, CanvasAsset, CanvasAssetUse, ImageStorage, UnusedImagesRemoved } from "@/lib/types";
+import { cleanName, ImageStorageFull, imageSize, lockImageStore, sniffImage, totalImageBytes } from "./attachments";
 import { checkSvg, looksLikeSvg } from "./canvas-svg";
 import { assertNotArchived, canvasRead, canvasTx, cleanupAfterWrite, loadCanvas } from "./canvases";
-import { rowsOf } from "./context";
+import { heldForApproval, imageStorageReport, sumUsage } from "./canvas-storage";
+import { effectiveSpaces, isOwner, requireOwnerAccess, rowsOf } from "./context";
 import { loadTask } from "./tasks";
 
 /** Bytes, SVG as text, or a screenshot that is already on a task (`T-12/45`). */
@@ -298,6 +299,8 @@ async function assetFile(access: Access, ref: string, id: number, opts: { ifNone
   const missing = new NotFound(`Asset ${id} not found on ${canvas.ref}`);
   if (!Number.isInteger(id) || id < 1 || id > INT4_MAX) throw missing;
   const inSpace = and(eq(canvasAssets.id, id), eq(canvasAssets.spaceId, canvas.spaceId));
+  // The picture of a guest's request that waits for approval is the owner's to read, not a chat's.
+  if (!isOwner(access) && (await heldForApproval(q, canvas.spaceId, id))) throw missing;
   const fileOf = (m: Meta) => ({ contentType: m.contentType as AssetType, filename: m.filename, size: m.size, sha256: m.sha256 });
   if (opts.ifNoneMatch) {
     // The access check is done: a matching tag is answered without selecting the bytes.
@@ -313,16 +316,25 @@ async function assetFile(access: Access, ref: string, id: number, opts: { ifNone
   return { notModified: false, ...fileOf(row), data: row.data };
 }
 
-/** Totals over the whole database, because the cap covers it. */
-export async function getImageStorage(access: Access): Promise<ImageStorage> {
-  // Any caller may read them: they are sums and name nothing.
-  void access;
-  return canvasRead("image storage", async () => ({ ...(await imageStoreBytes(await getDb())), limitBytes: MAX_TOTAL_ATTACHMENT_BYTES }));
+/**
+ * The top-level figures are totals over the whole database, because the cap covers it. `spaces` breaks
+ * the same figures down for the caller's Spaces, and names no other Space. A chat may read the totals:
+ * they are sums and name nothing.
+ *
+ * `hideOthers` is for the owner's browser while "Hide other Spaces" is on: the Canvases page then
+ * withholds every figure that includes a hidden Space, and so must the API that browser can call.
+ * The top-level figures are then the sum of the Spaces the caller may see.
+ */
+export async function getImageStorage(access: Access, opts: { hideOthers?: boolean; now?: Date } = {}): Promise<ImageStorage> {
+  return canvasRead("image storage", async () => {
+    const { total, spaces } = await imageStorageReport(await getDb(), access, opts.now);
+    return { ...(opts.hideOthers ? sumUsage(spaces) : total), limitBytes: MAX_TOTAL_ATTACHMENT_BYTES, spaces };
+  });
 }
 
 // ── Orphan cleanup ───────────────────────────────────────────────────────────
 
-/** Every asset id that a live element, a tombstone or a version of the Space names. */
+/** Every asset id that a live element, a tombstone, a version or the snapshot of a request of the Space names. */
 async function namedAssetIds(q: DbOrTx, spaceId: string): Promise<Set<number>> {
   const elements = sql`canvas_elements e join canvases c on c.id = e.canvas_id where c.space_id = ${spaceId}`;
   const versions = sql`canvas_versions v join canvases c on c.id = v.canvas_id where c.space_id = ${spaceId}`;
@@ -333,7 +345,8 @@ async function namedAssetIds(q: DbOrTx, spaceId: string): Promise<Set<number>> {
       union select e.props->'after'->>'asset' from ${elements}
       union select jsonb_path_query(v.data, '$.elements[*].asset') #>> '{}' from ${versions}
       union select jsonb_path_query(v.data, '$.elements[*].before.asset') #>> '{}' from ${versions}
-      union select jsonb_path_query(v.data, '$.elements[*].after.asset') #>> '{}' from ${versions}`),
+      union select jsonb_path_query(v.data, '$.elements[*].after.asset') #>> '{}' from ${versions}
+      union select r.snapshot_asset_id::text from canvas_requests r where r.space_id = ${spaceId} and r.snapshot_asset_id is not null`),
   );
   return new Set(rows.map((r) => Number(r.id)).filter((id) => Number.isInteger(id)));
 }
@@ -344,20 +357,44 @@ async function namedAssetIds(q: DbOrTx, spaceId: string): Promise<Set<number>> {
  * write that deleted a canvas, pruned a version or purged a tombstone of an image has committed.
  */
 export async function cleanupOrphanAssets(spaceId: string, now: Date = new Date()): Promise<number> {
+  return (await removeOrphans(spaceId, now)).removed;
+}
+
+async function removeOrphans(spaceId: string, now: Date): Promise<UnusedImagesRemoved> {
   const cutoff = new Date(now.getTime() - ORPHAN_ASSET_HOURS * 3_600_000);
   return canvasTx("asset cleanup", async (tx) => {
     // Conflicts with the `for share` lock of a write that is about to name an asset, so the two never interleave.
     await tx.select({ id: spaces.id }).from(spaces).where(eq(spaces.id, spaceId)).for("no key update");
     const old = await tx
-      .select({ id: canvasAssets.id })
+      .select({ id: canvasAssets.id, size: canvasAssets.size })
       .from(canvasAssets)
       .where(and(eq(canvasAssets.spaceId, spaceId), lt(canvasAssets.touchedAt, cutoff)));
-    if (!old.length) return 0;
+    if (!old.length) return { removed: 0, bytes: 0 };
     const named = await namedAssetIds(tx, spaceId);
-    const orphans = old.map((o) => o.id).filter((id) => !named.has(id));
-    for (let i = 0; i < orphans.length; i += 1000) await tx.delete(canvasAssets).where(inArray(canvasAssets.id, orphans.slice(i, i + 1000)));
-    return orphans.length;
+    const orphans = old.filter((o) => !named.has(o.id));
+    const ids = orphans.map((o) => o.id);
+    for (let i = 0; i < ids.length; i += 1000) await tx.delete(canvasAssets).where(inArray(canvasAssets.id, ids.slice(i, i + 1000)));
+    return { removed: ids.length, bytes: orphans.reduce((n, o) => n + o.size, 0) };
   });
+}
+
+/**
+ * "Remove unused images" on the Canvases page: the orphan cleanup, now, for the caller's Spaces (or
+ * the ones named). Owner only. It keeps what the cleanup always keeps: an image that a version or a
+ * removed element can still bring back, and one stored in the last 24 hours.
+ */
+export async function removeUnusedImages(access: Access, input: { spaces?: string[] } = {}, now: Date = new Date()): Promise<UnusedImagesRemoved> {
+  requireOwnerAccess(access);
+  const scope = effectiveSpaces(access, input.spaces);
+  const held = await (await getDb()).selectDistinct({ spaceId: canvasAssets.spaceId }).from(canvasAssets);
+  const done: UnusedImagesRemoved = { removed: 0, bytes: 0 };
+  for (const { spaceId } of held) {
+    if (scope !== "all" && !scope.includes(spaceId)) continue;
+    const r = await removeOrphans(spaceId, now);
+    done.removed += r.removed;
+    done.bytes += r.bytes;
+  }
+  return done;
 }
 
 /** The cleanup for every Space that holds an asset, each in its own transaction. Runs before a full store refuses an upload. */

@@ -174,7 +174,7 @@ export function ConnectView({
 
       <Section
         title="Give this to any chat"
-        description="Paste it into a chat that can run curl. It reads the install steps at /api/v1/skill, saves the skill's two files and tracks its work with them. Pick a Space above to put its key in the message."
+        description="Paste it into a chat that can run curl. It reads the install steps at /api/v1/skill, saves the skill's three files and tracks its work with them. Pick a Space above to put its key in the message."
       >
         <CodeBlock label="Message for the chat" shown={skillBrief(shownToken, shownKey)} copy={skillBrief(token, space?.key ?? "")} />
         <CodeBlock

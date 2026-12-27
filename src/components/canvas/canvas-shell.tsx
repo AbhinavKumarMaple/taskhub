@@ -17,6 +17,8 @@ import {
   LayoutGrid,
   Link2,
   ListTree,
+  MessageSquare,
+  MessageSquarePlus,
   Monitor,
   Moon,
   MoreHorizontal,
@@ -47,7 +49,8 @@ import { DropdownMenu, type MenuItem } from "@/components/ui/dropdown-menu";
 import { Kbd, Tooltip } from "@/components/ui/misc";
 import { useToast } from "@/components/ui/toast";
 import { cn } from "@/lib/cn";
-import type { Box, Point } from "@/lib/canvas/geometry";
+import { contentBounds, type Box, type Point } from "@/lib/canvas/geometry";
+import { isFinalRequest } from "@/lib/canvas/requests";
 import { stepUnseen } from "@/lib/canvas/seen";
 import { canvasHref, href } from "@/lib/nav";
 import type { SpaceRef } from "@/lib/types";
@@ -56,12 +59,23 @@ import { CanvasSwitcher, type SwitcherCanvas } from "./canvas-switcher";
 import { arrivalText, byChat, CanvasView, hashTarget, useCanvasView, useSeqPolling, type Arrival, type ViewApi } from "./canvas-view";
 import { AreaPicker } from "./export/area-picker";
 import { DEFAULT_EXPORT_PREFS, ExportDialog, type ExportPreset, type ExportPrefs } from "./export/export-dialog";
+import { FloatingMenu } from "./floating-menu";
 import { GuestNameButton, GuestNameDialog, useGuestName } from "./guest-name";
+import { useCanvasImages, type CanvasImages } from "./image-usage";
 import { OutlinePanel, type OutlineEditing } from "./outline-panel";
 import { INSPECTOR_PREF_KEY, inspectorIsCollapsed, inspectorShows, OUTLINE_PREF_KEY, outlineIsOpen, outlineToggled, panelShortcut, readPanelPref, unseenShortcut } from "./panel-logic";
+import { useReadSelection } from "./read-selection";
+import { RequestComposer } from "./request-composer";
+import { ReadSelectionBar, RequestLayer } from "./request-layer";
+import { canAsk, clickSelection, defaultAskTarget, pinsOf, requestShortcut, requestTitle, shareModeText, type RequestRow } from "./request-logic";
+import { FloatingCard, RequestThread } from "./request-thread";
+import { requestTransportFor, type WireRequest } from "./request-transport";
+import { useCanvasViewport } from "./request-viewport";
+import { RequestsPanel } from "./requests-panel";
 import { ShareDialog, type LinkCounts } from "./share-dialog";
 import { SidePanel } from "./side-panel";
-import { transportFor, type CanvasTransport, type ShareState, type TransportSpec } from "./transport";
+import { transportFor, type CanvasTransport, type RequestsMarker, type ShareState, type TransportSpec } from "./transport";
+import { useReadRequests, useRequests } from "./use-requests";
 import { VersionsPanel } from "./versions-panel";
 import { ZoomControl } from "./zoom-control";
 
@@ -87,6 +101,8 @@ export type CanvasShellProps = {
   switcher?: { folder: string; canvases: SwitcherCanvas[] };
   /** Owner page only: what the Share button shows. */
   links?: { active: number; edit: number };
+  /** Owner page only: the size and the number of the images this canvas uses, for the outline's footer. */
+  images?: CanvasImages;
   /** Share page only: the link's mode and expiry, as the server computed them. */
   share?: ShareState;
   /** The static view, rendered on the server for the same canvas. */
@@ -122,6 +138,8 @@ const outlineId = "cv-outline";
 const inspectorId = "cv-inspector";
 /** How long leaving the editor waits for a save that is on its way. */
 const SAVE_WAIT_MS = 2500;
+/** The requests marker the editor's feed brought counts as current for this long: a little over one poll of the page. */
+const FEED_MARKER_FRESH_MS = 15_000;
 
 // ── Small hooks ──────────────────────────────────────────────────────────────
 
@@ -351,6 +369,9 @@ const SHORTCUTS: [string, string][] = [
   ["F6, Shift+F6", "Move between the top bar, the outline and the canvas"],
   ["Alt+O", "Show or hide the outline"],
   ["Alt+N, Alt+Shift+N", "Go to the next or the previous unseen change"],
+  ["Click, Shift+click, drag", "Select elements to ask the chat about. Escape clears the selection."],
+  ["Shift+Enter", "Add the focused element to the selection, or take it out"],
+  ["Alt+A, Alt+R", "Ask the chat about the selection, and open the list of requests"],
   ["Outline: arrow keys, Home, End, letters", "Move through the tree. Enter goes to the element."],
   ["Outline: Shift+F10 on a frame", "Export that frame"],
   ["Cmd+Shift+E, Ctrl+Shift+E", "Export the whole canvas, a frame or an area"],
@@ -400,7 +421,7 @@ const EDGE_CLASS: Record<NonNullable<Arrival["offscreen"]>, string> = {
  * server rendered. The editor's parts are slots: the Read and Edit choice, the load state and the
  * places for the tool rail, the inspector and the save status are here for build unit 7.
  */
-export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase, space, actions, switcher, links, share, children }: CanvasShellProps) {
+export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase, space, actions, switcher, links, images, share, children }: CanvasShellProps) {
   const owner = mode === "owner";
   const ref = canvas.ref ?? "";
   const router = useRouter();
@@ -408,7 +429,21 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const { run } = useActionRunner();
   // Keyed on the values: the server sends a new `spec` object with every refresh.
   const specKey = spec.kind === "owner" ? spec.ref : spec.token;
-  const transport = useMemo(() => transportFor(spec.kind === "owner" ? { kind: "owner", ref: specKey } : { kind: "share", token: specKey }), [spec.kind, specKey]);
+  /** The marker of the requests as the editor's change feed last brought it, when, and for which canvas or link. */
+  const feedMarker = useRef<{ key: string; at: number; marker: RequestsMarker } | null>(null);
+  const transport = useMemo(() => {
+    const base = transportFor(spec.kind === "owner" ? { kind: "owner", ref: specKey } : { kind: "share", token: specKey });
+    const changes: CanvasTransport["changes"] = async (since) => {
+      const feed = await base.changes(since);
+      if (feed.requests) feedMarker.current = { key: specKey, at: Date.now(), marker: feed.requests };
+      return feed;
+    };
+    return { ...base, changes };
+  }, [spec.kind, specKey]);
+
+  const requestTransport = useMemo(() => requestTransportFor(spec.kind === "owner" ? { kind: "owner", ref: specKey } : { kind: "share", token: specKey }), [spec.kind, specKey]);
+  /** Whether this page has requests at all (section 15): the owner's page, and a link that can ask or edit. */
+  const hasRequests = owner || (share !== undefined && share.frozen !== true && (share.mode === "ask" || share.mode === "edit"));
 
   // What an action on this page changed, shown until the server's own props catch up.
   const [local, setLocal] = useState<{ title?: string; archived?: boolean; from: CanvasHead } | null>(null);
@@ -471,11 +506,12 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   // A link that ended is not loaded into an editor any more. An editor that is open stays, to say what was lost with the link.
   const wantsEditor = mayEdit && roomy === true && readMode !== "read" && (!linkDead || editor.controller !== null);
   /** What the editor calls back into, as the page has it now. */
-  const host = useRef<{ toast: typeof toast.toast; say: (text: string) => void; showInspector: () => void; exportRequest: (preset: ExportPreset) => void }>({
+  const host = useRef<{ toast: typeof toast.toast; say: (text: string) => void; showInspector: () => void; exportRequest: (preset: ExportPreset) => void; askRequest: () => void }>({
     toast: () => {},
     say: () => {},
     showInspector: () => {},
     exportRequest: () => {},
+    askRequest: () => {},
   });
   const viewStore = view.store;
   useEffect(() => {
@@ -494,6 +530,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             say: (t) => host.current.say(t),
             showInspector: () => host.current.showInspector(),
             exportRequest: (ask) => host.current.exportRequest(ask),
+            askRequest: () => host.current.askRequest(),
           },
           seen: viewStore.seen,
         });
@@ -541,10 +578,22 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const editing = live !== null;
 
   // With the editor on, the change feed does the polling and nothing renders the static view again.
-  const pollTransport = useMemo<CanvasTransport>(
-    () => (editing ? { ...transport, seq: async () => ({ seq: canvas.seq, archived: canvas.archived }) } : transport),
-    [editing, transport, canvas.seq, canvas.archived],
-  );
+  // The marker of the requests comes with that feed. Only when the feed has gone quiet (an idle tab
+  // polls it less and less) does this poll read the marker itself: one cheap read, and none where the page has no requests.
+  const pollTransport = useMemo<CanvasTransport>(() => {
+    if (!editing) return transport;
+    const seq = async () => {
+      const shown = { seq: canvas.seq, archived: canvas.archived };
+      if (!hasRequests) return shown;
+      // The editor's own feed carries the marker. While that feed is polling, this poll asks the server nothing.
+      const fed = feedMarker.current;
+      if (fed && fed.key === specKey && Date.now() - fed.at < FEED_MARKER_FRESH_MS) return { ...shown, requests: fed.marker };
+      if (requestTransport.pulse) return { ...shown, requests: await requestTransport.pulse() };
+      const now = await transport.seq();
+      return { ...shown, share: now.share, requests: now.requests };
+    };
+    return { ...transport, seq };
+  }, [editing, transport, requestTransport, hasRequests, canvas.seq, canvas.archived, specKey]);
   const poll = useSeqPolling(pollTransport, canvas, share ?? null);
   const linkEnd = useLinkEnd(poll.share?.expiresInSeconds, poll.shareAt);
   const gone = poll.gone || linkEnd.phase === "ended" || (es?.gone ?? null) !== null;
@@ -556,6 +605,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
 
   const { zoom, rows, changed, arrival } = live ? live.es : view.snapshot;
   const api: ViewApi = live ? live.controller : view.api;
+  const imageUsage = useCanvasImages(ref, owner ? images : undefined, rows);
   const selectedKey = live ? live.es.selected.join("\n") : "";
   /** Which selection the inspector was opened for, or closed for, by hand. */
   const [inspector, setInspector] = useState<{ opened: string | null; closed: string | null }>({ opened: null, closed: null });
@@ -626,6 +676,98 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
     setExporting((e) => ({ preset: { scope: "area", area: box }, view: shown, n: (e?.n ?? 0) + 1 }));
   };
 
+  // ── Requests (section 15) ──
+  /** Whether a new request can be sent from this page now. */
+  const asks = !gone && canAsk({ owner, archived, share: poll.share ?? share ?? null });
+  const requests = useRequests(hasRequests ? requestTransport : null, poll.requests, say);
+  const { read: readRequests, markRead } = useReadRequests(viewKey);
+  const [requestsOpen, setRequestsOpen] = useState(false);
+  /** The request whose thread is open beside its pin. */
+  const [thread, setThread] = useState<string | null>(null);
+  /** The composer, with what it opened on. `n` makes each opening a new composer. */
+  const [composer, setComposer] = useState<{ ids: string[]; n: number } | null>(null);
+  /** The text of a request that is being written: it stays when the composer is closed and opened again. */
+  const [draft, setDraft] = useState("");
+  /** The static view's own menu, at a point of the screen. */
+  const [readMenu, setReadMenu] = useState<Point | null>(null);
+  /** When the page opened: a closed request shows its pin for a week from when it closed. */
+  const [openedAt] = useState(() => Date.now());
+  const viewport = useCanvasViewport(area, editing, viewStore);
+  const liveElements = live?.es.elements;
+  /** The rows with their boxes in canvas coordinates, in the editor and on the static view alike. */
+  const requestRows = useMemo<RequestRow[]>(() => {
+    const origin = liveElements ? (contentBounds([...liveElements.values()]) ?? { x: 0, y: 0 }) : viewStore.contentOrigin();
+    return rows.map((row) => ({ id: row.id, kind: row.kind, frame: row.frame, label: row.label, box: { x: row.box.x + origin.x, y: row.box.y + origin.y, w: row.box.w, h: row.box.h } }));
+  }, [rows, liveElements, viewStore]);
+  const present = useMemo(() => new Set(requestRows.map((row) => row.id)), [requestRows]);
+  const pins = useMemo(() => (gone ? [] : pinsOf(requests.requests, requestRows, readRequests, openedAt)), [gone, requests.requests, requestRows, readRequests, openedAt]);
+  // Selection without editing: in Read mode and on a link that can ask. The editor has its own.
+  const readSel = useReadSelection({ enabled: asks && !editing && !pickingArea, root: view.root, rows: () => requestRows, toCanvas, onMenu: setReadMenu });
+  const readSelected = readSel.selected.filter((id) => present.has(id));
+  const openRequest = thread === null ? null : (requests.requests.find((r) => r.id === thread) ?? null);
+
+  /** Opens the composer on the selection, or on the frame in view when nothing is selected, or on the whole canvas. */
+  const openAsk = (ids?: readonly string[]) => {
+    if (!asks || pickingArea) return;
+    const picked = ids ?? (live ? live.es.selected : readSelected);
+    const about = picked.length ? picked : defaultAskTarget(requestRows, viewBox());
+    setRequestsOpen(false);
+    setThread(null);
+    setReadMenu(null);
+    setComposer((c) => ({ ids: [...about], n: (c?.n ?? 0) + 1 }));
+  };
+  const closeComposer = () => {
+    setComposer(null);
+    api.focusCanvas();
+  };
+  const requestSent = (r: WireRequest, info: { withoutPicture: boolean } = { withoutPicture: false }) => {
+    requests.put(r);
+    setComposer(null);
+    setDraft("");
+    readSel.set([]);
+    const text =
+      r.status === "pending_approval"
+        ? "Request sent. It waits for the owner's approval."
+        : requests.presence?.state === "none"
+          ? "Request sent. It waits until a chat is connected."
+          : requests.presence?.state === "recent"
+            ? "Request sent. A chat sees it on its next call."
+            : "Request sent to the chat";
+    // The box was checked and the picture was not ready in time: the person is told it did not go.
+    const full = info.withoutPicture ? `${text.replace(/\.$/, "")}. Sent without the picture.` : text;
+    toast.success(full);
+    say(full);
+    api.focusCanvas();
+  };
+  /** Closes the open thread. A closed request that was read loses its pin, so focus then goes to the canvas. */
+  const closeThread = (refocus = true) => {
+    if (thread === null) return;
+    const closed = openRequest !== null && isFinalRequest(openRequest.status);
+    const pin = document.querySelector<HTMLElement>(`[data-rq-pin="${thread}"]`);
+    if (closed) markRead(thread);
+    setThread(null);
+    if (!refocus) return;
+    if (pin && !closed) pin.focus({ preventScroll: true });
+    else api.focusCanvas();
+  };
+  const togglePin = (id: string) => {
+    if (thread === id) return closeThread();
+    closeThread(false);
+    setComposer(null);
+    setThread(id);
+  };
+  /** From the panel: the panel closes, the elements come into view and the request's thread opens beside its pin. */
+  const showRequest = (r: WireRequest, ids: string[]) => {
+    setRequestsOpen(false);
+    setComposer(null);
+    api.reveal(ids);
+    setThread(r.id);
+  };
+  const toggleRequests = () => {
+    if (!hasRequests || gone) return;
+    setRequestsOpen((open) => !open);
+  };
+
   useEffect(() => {
     host.current = {
       toast: toast.toast,
@@ -637,6 +779,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
         if (!beside) setOutlineSession(false);
       },
       exportRequest: openExport,
+      askRequest: () => openAsk(),
     };
   });
   /**
@@ -772,7 +915,19 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           live.controller.activate(id);
         },
       }
-    : undefined;
+    : asks
+      ? {
+          // Read mode: the tree picks what a request is about, and changes nothing.
+          selected: new Set(readSelected),
+          onSelect: (ids, how) => readSel.set(how === "only" ? ids : ids.reduce<string[]>((all, id) => (how === "add" && all.includes(id) ? all : clickSelection(all, id, true)), [...readSelected])),
+          onMenu: (id, at) => {
+            if (!readSelected.includes(id)) readSel.set([id]);
+            setReadMenu(at);
+          },
+          onDelete: () => {},
+          onEdit: (id) => void api.focusElement(id),
+        }
+      : undefined;
 
   // A hash that names an element which is gone: say so once for that hash (edge case 133).
   useEffect(() => {
@@ -782,7 +937,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const shell = useRef<HTMLDivElement>(null);
   const showInspectorToggle = wantsEditor && beside && !gone && !editor.failed;
   // Alt+O and Alt+I, from wherever the focus is, except where the key types a character.
-  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false, export: () => {}, unseen: (() => {}) as (dir: 1 | -1) => void });
+  const panelKeys = useRef({ outline: () => {}, inspector: () => {}, hasInspector: false, export: () => {}, unseen: (() => {}) as (dir: 1 | -1) => void, ask: () => {}, requests: () => {} });
   useEffect(() => {
     panelKeys.current = {
       outline: toggleOutline,
@@ -790,6 +945,8 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
       hasInspector: showInspectorToggle,
       export: () => openExport(),
       unseen: stepToUnseen,
+      ask: () => openAsk(),
+      requests: toggleRequests,
     };
   });
   useEffect(() => {
@@ -809,6 +966,15 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
         if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
         e.preventDefault();
         panelKeys.current.unseen(step === "next" ? 1 : -1);
+        return;
+      }
+      // Alt+A asks the chat about the selection and Alt+R opens the list of requests (section 15).
+      const request = requestShortcut(e);
+      if (request) {
+        if (e.defaultPrevented || document.querySelector("dialog[open]")) return;
+        if (e.target instanceof Element && e.target.closest('input, textarea, select, [contenteditable="true"]')) return;
+        e.preventDefault();
+        panelKeys.current[request === "ask" ? "ask" : "requests"]();
         return;
       }
       const panel = panelShortcut(e);
@@ -846,12 +1012,17 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const shareName = `Share, ${counts.active} active ${counts.active === 1 ? "link" : "links"}${counts.edit ? `, ${counts.edit} can edit` : ""}`;
   const shareState = poll.share;
 
+  const requestsName = `Requests, ${requests.open} open${requests.pending ? `, ${requests.pending} waiting for your approval` : ""}`;
+  const requestsBadge = requests.pending || requests.open;
+
   const menu: MenuItem[] = [
     ...(narrow
       ? ([
           { label: outlineOpen ? "Hide outline" : "Outline", icon: <ListTree />, onSelect: toggleOutline },
           { label: "Versions", icon: <History />, onSelect: () => setVersionsOpen(true) },
           { label: shareLabel, icon: <Share2 />, onSelect: () => setShareOpen(true) },
+          ...(asks ? [{ label: "Ask the chat", icon: <MessageSquarePlus />, onSelect: () => openAsk() }] : []),
+          { label: requestsBadge ? `Requests (${requestsBadge})` : "Requests", icon: <MessageSquare />, onSelect: () => setRequestsOpen(true) },
           ...(mayEdit && roomy ? [{ label: readMode === "read" ? "Edit" : "Read", icon: <Pencil />, onSelect: () => void chooseMode(readMode === "read" ? "edit" : "read") }] : []),
           "separator",
         ] satisfies MenuItem[])
@@ -874,7 +1045,14 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
   const frozenLine =
     !owner && !gone && shareState?.frozen ? `Frozen copy${shareState.frozenAt ? ` from ${expiryText(shareState.frozenAt, mounted).replace(/,.*$/, "")}` : ""}` : null;
   const expiryLine = !owner && !gone && shareState?.expiresAt ? `Link expires ${expiryText(shareState.expiresAt, mounted)}` : null;
-  const modeText = shareState?.mode === "edit" ? "Can edit" : "View only";
+  const modeText = shareModeText(shareState?.mode ?? "view");
+  const readMenuItems: MenuItem[] = [
+    { label: "Ask the chat", icon: <MessageSquarePlus />, hint: "Alt+A", onSelect: () => openAsk() },
+    ...(readSelected.length === 1 && rows.find((row) => row.id === readSelected[0])?.kind === "frame"
+      ? ([{ label: "Export frame…", icon: <Download />, onSelect: () => openExport({ scope: "frame", frame: readSelected[0] }) }] satisfies MenuItem[])
+      : []),
+    ...(readSelected.length ? (["separator", { label: "Clear selection", hint: "Esc", onSelect: () => readSel.set([]) }] satisfies MenuItem[]) : []),
+  ];
 
   return (
     <div
@@ -946,7 +1124,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
               {title}
             </h1>
             {shareState && (
-              <Chip tone={shareState.mode === "edit" ? "accent" : "neutral"} size="xs" className="max-sm:hidden">
+              <Chip tone={shareState.mode === "view" ? "neutral" : "accent"} size="xs" className="max-sm:hidden">
                 {modeText}
               </Chip>
             )}
@@ -1028,15 +1206,35 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             </button>
           </Tooltip>
         )}
+        {hasRequests && !gone && (
+          <>
+            {asks && (
+              <Tooltip side="bottom" className={cn("shrink-0", owner ? "max-md:hidden" : "max-sm:hidden")} content="Ask the chat about the selection (Alt+A)">
+                <button type="button" aria-keyshortcuts="Alt+A" aria-haspopup="dialog" onClick={() => openAsk()} className={barButton(composer !== null)}>
+                  <MessageSquarePlus className="size-4" aria-hidden />
+                  <span className="@max-7xl:sr-only">Ask</span>
+                </button>
+              </Tooltip>
+            )}
+            <button type="button" aria-label={requestsName} aria-keyshortcuts="Alt+R" title="Requests (Alt+R)" onClick={() => setRequestsOpen(true)} className={barButton(false, owner ? "max-md:hidden" : "max-sm:hidden")}>
+              <MessageSquare className={cn("size-4", requests.pending > 0 && "text-waiting")} aria-hidden />
+              <span className="@max-7xl:hidden">Requests</span>
+              {requestsBadge > 0 && (
+                <span className={cn("rounded-full px-1.5 text-[11px] leading-4 tabular-nums", requests.pending > 0 ? "bg-waiting-soft text-waiting-fg" : "bg-surface-2 text-fg-muted")}>{requestsBadge}</span>
+              )}
+            </button>
+          </>
+        )}
         {owner && (
           <>
-            <button type="button" onClick={() => setVersionsOpen(true)} className={barButton(false, "max-md:hidden")}>
+            {/* Below a 1280 px bar Versions and Share are an icon each, as Ask and Requests are: with their labels the canvas menu was pushed off the edge in Edit mode. */}
+            <button type="button" title="Versions" onClick={() => setVersionsOpen(true)} className={barButton(false, "max-md:hidden")}>
               <History className="size-4" aria-hidden />
-              <span className="@max-5xl:sr-only">Versions</span>
+              <span className="@max-7xl:sr-only">Versions</span>
             </button>
-            <button type="button" aria-label={shareName} onClick={() => setShareOpen(true)} className={barButton(false, "max-md:hidden")}>
+            <button type="button" aria-label={shareName} title={shareLabel} onClick={() => setShareOpen(true)} className={barButton(false, "max-md:hidden")}>
               <Share2 className={cn("size-4", counts.edit > 0 && "text-waiting")} aria-hidden />
-              <span className="@max-5xl:hidden">{shareLabel}</span>
+              <span className="@max-7xl:hidden">{shareLabel}</span>
               {counts.active > 0 && (
                 <span className={cn("rounded-full px-1.5 text-[11px] leading-4 tabular-nums", counts.edit > 0 ? "bg-waiting-soft text-waiting-fg" : "bg-surface-2 text-fg-muted")}>
                   {counts.active}
@@ -1076,6 +1274,19 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             </span>
             {[frozenLine, expiryLine].filter(Boolean).join(" · ")}
           </p>
+          {/* On a phone the bar has no room for these two either. */}
+          {asks && (
+            <button type="button" aria-haspopup="dialog" onClick={() => openAsk()} className={buttonClass("ghost", "sm", "gap-1.5 text-fg-muted pointer-coarse:h-9 sm:hidden")}>
+              <MessageSquarePlus className="size-3.5" aria-hidden />
+              Ask
+            </button>
+          )}
+          {hasRequests && (
+            <button type="button" aria-label={requestsName} onClick={() => setRequestsOpen(true)} className={buttonClass("ghost", "sm", "gap-1.5 text-fg-muted pointer-coarse:h-9 sm:hidden")}>
+              <MessageSquare className="size-3.5" aria-hidden />
+              {requestsBadge > 0 && <span className="tabular-nums">{requestsBadge}</span>}
+            </button>
+          )}
           <button
             type="button"
             aria-keyshortcuts="Control+Shift+E Meta+Shift+E"
@@ -1138,6 +1349,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
               onActivate={activate}
               onReveal={api.reveal}
               editing={outlineEditing}
+              images={imageUsage}
               onExportFrame={(id) => openExport({ scope: "frame", frame: id })}
               header={
                 live && live.es.notices.length > 0 ? (
@@ -1176,6 +1388,20 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           ) : (
             <CanvasView view={view}>{children}</CanvasView>
           )}
+          {hasRequests && !gone && (
+            <RequestLayer
+              viewport={viewport}
+              pins={pins}
+              reader={requestTransport.reader}
+              openId={thread}
+              onOpen={togglePin}
+              selection={live ? [] : requestRows.filter((row) => readSelected.includes(row.id)).map((row) => row.box)}
+              marqueeRef={readSel.marquee}
+              editing={editing}
+              onReveal={api.reveal}
+            />
+          )}
+          {asks && !live && readSelected.length > 0 && !composer && <ReadSelectionBar count={readSelected.length} onAsk={() => openAsk()} onClear={() => readSel.set([])} />}
           {pickingArea && !gone && <AreaPicker toCanvas={toCanvas} onPick={endAreaPick} onCancel={() => endAreaPick(null)} />}
           {controller && editor.module && <editor.module.LostTexts controller={controller} />}
           {arrival?.offscreen && arrivedUnseen.length > 0 && (
@@ -1235,6 +1461,7 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
             currentFrame={newestFrame(rows)}
             onLinks={setLinkCounts}
             onImagesRemoved={imagesRemoved}
+            onRequestsChanged={requests.reload}
             announce={say}
           />
           <ShortcutsDialog open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
@@ -1260,6 +1487,72 @@ export function CanvasShell({ canvas, mode, transport: spec, viewKey, assetBase,
           credentials={spec.kind === "owner" ? "same-origin" : "omit"}
           say={say}
         />
+      )}
+      {hasRequests && !gone && (
+        <>
+          {composer && asks && (
+            <RequestComposer
+              key={composer.n}
+              rt={requestTransport}
+              viewport={viewport}
+              rows={requestRows}
+              initial={composer.ids}
+              draft={draft}
+              onDraft={setDraft}
+              presence={requests.presence}
+              approval={owner || requests.list === null ? null : requests.approval}
+              guest={owner ? undefined : guest}
+              // The editor's own state, saved or not, is what the person sees. Without it the canvas is read again.
+              loadElements={async () => (live ? [...live.controller.getSnapshot().elements.values()] : (await transport.snapshot()).elements)}
+              assetUrl={transport.assetUrl}
+              credentials={spec.kind === "owner" ? "same-origin" : "omit"}
+              canvasTitle={shownTitle}
+              // A request names elements by id: the server must have what this tab just made.
+              beforeSend={editorSaved}
+              onSent={requestSent}
+              onClose={closeComposer}
+            />
+          )}
+          {openRequest && (
+            <FloatingCard
+              key={openRequest.id}
+              title={requestTitle(openRequest.body, 48)}
+              viewport={viewport}
+              // Beside the first element the request is about, so its pin stays in sight. Without a pin, the corner of the canvas.
+              anchor={() => {
+                const pin = pins.find((p) => p.request.id === openRequest.id);
+                return pin ? viewport.toScreen(pin.boxes[0]) : null;
+              }}
+              onClose={closeThread}
+              closeOnOutside
+            >
+              <RequestThread request={openRequest} rt={requestTransport} onChanged={requests.put} onShow={api.reveal} present={present} say={say} onReload={requests.reload} />
+            </FloatingCard>
+          )}
+          <RequestsPanel
+            open={requestsOpen}
+            onClose={() => setRequestsOpen(false)}
+            rt={requestTransport}
+            state={requests}
+            canvasRef={canvas.ref}
+            canSend={asks}
+            onAsk={() => openAsk()}
+            onShow={showRequest}
+            present={present}
+            say={say}
+          />
+          {readMenu && asks && !live && (
+            <FloatingMenu
+              at={readMenu}
+              label="Actions"
+              items={readMenuItems}
+              onClose={(refocus) => {
+                setReadMenu(null);
+                if (refocus) api.focusCanvas();
+              }}
+            />
+          )}
+        </>
       )}
       {mode === "edit" && <GuestNameDialog guest={guest} />}
       <div aria-live="polite" className="sr-only">

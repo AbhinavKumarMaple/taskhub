@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { cn } from "@/lib/cn";
 
 export type MenuItem =
@@ -35,7 +35,27 @@ export function DropdownMenu({ trigger, label, items, align = "end", triggerClas
   const [open, setOpen] = useState(false);
   const wrap = useRef<HTMLDivElement>(null);
   const btn = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const menuId = useId();
+
+  // The menu opens below its button. Where that would be cut off, by the window or by a dialog or
+  // a scrolling box around it, and there is more room above, it opens upward instead.
+  useLayoutEffect(() => {
+    const el = menu.current;
+    const trigger = btn.current;
+    if (!open || !el || !trigger) return;
+    let top = 0;
+    let bottom = window.innerHeight;
+    for (let p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+      if (p.tagName !== "DIALOG" && getComputedStyle(p).overflowY === "visible") continue;
+      const r = p.getBoundingClientRect();
+      top = Math.max(top, r.top);
+      bottom = Math.min(bottom, r.bottom);
+    }
+    const box = el.getBoundingClientRect();
+    const at = trigger.getBoundingClientRect();
+    if (box.bottom > bottom && at.top - top > bottom - at.bottom) el.setAttribute("data-up", "");
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -110,11 +130,12 @@ export function DropdownMenu({ trigger, label, items, align = "end", triggerClas
       </button>
       {open && (
         <div
+          ref={menu}
           id={menuId}
           role="menu"
           aria-label={label}
           className={cn(
-            "absolute top-full z-50 mt-1 min-w-44 rounded-lg border border-border bg-surface p-1 shadow-[var(--shadow-pop)]",
+            "absolute top-full z-50 mt-1 min-w-44 rounded-lg border border-border bg-surface p-1 shadow-[var(--shadow-pop)] data-up:top-auto data-up:bottom-full data-up:mt-0 data-up:mb-1",
             align === "end" ? "right-0" : "left-0",
             menuClassName,
           )}

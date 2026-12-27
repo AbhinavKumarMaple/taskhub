@@ -29,7 +29,7 @@ export default async function ArchivePage({ searchParams }: PageProps<"/archive"
     svc.listDocuments(access, { spaces, archivedOnly: true }),
     svc.listDecisions(access, { spaces, archivedOnly: true }),
     svc.listMilestones(access, { spaces, archivedOnly: true }),
-    svc.listCanvases(access, { spaces, archivedOnly: true }),
+    svc.listCanvases(access, { spaces, archivedOnly: true }, { images: false }),
   ]);
 
   const rows: Record<(typeof TABS)[number]["value"], ArchiveRow[]> = {

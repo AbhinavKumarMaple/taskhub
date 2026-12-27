@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { CanvasesView } from "@/components/canvas/canvases-view";
 import { SidebarCanvasFolders } from "@/components/shell/sidebar-folders";
+import { storageView } from "@/lib/canvas/storage";
 import { folderKey, folderProblem, NO_FOLDER, normalizeFolder, withFolderMarks } from "@/lib/canvas/folders";
 import { param } from "@/lib/nav";
 import { requireFocus } from "@/server/focus";
@@ -22,12 +23,13 @@ export default async function CanvasesPage({ searchParams }: PageProps<"/canvase
   const [canvases, folders, storage] = await Promise.all([
     impossible ? [] : listCanvases(access, { spaces: focus.spaces, q, folder, archivedOnly: archived }),
     listCanvasFolders(access, { spaces: focus.spaces }),
-    // The figure is the total of every Space. With the other Spaces hidden it is left out.
-    focus.locked ? null : getImageStorage(access),
+    // `access` is the focused Space's, so the breakdown names no other Space. The totals of every Space are
+    // dropped below while the other Spaces are hidden.
+    getImageStorage(access),
   ]);
   // The sidebar's folder rows show a dot for unseen changes (8.18), whatever this page is filtered to. One read of
   // the focused Space's canvases covers them all: unfiltered, the list above already is that read.
-  const forMarks = !space ? [] : !archived && !q && folder === undefined ? canvases : await listCanvases(access, { spaces: focus.spaces });
+  const forMarks = !space ? [] : !archived && !q && folder === undefined ? canvases : await listCanvases(access, { spaces: focus.spaces }, { images: false });
   const sidebarFolders = withFolderMarks(folders.map((f) => ({ name: f.name, canvases: f.canvases })), forMarks);
   return (
     <>
@@ -40,7 +42,7 @@ export default async function CanvasesPage({ searchParams }: PageProps<"/canvase
         selectedSpace={space ?? null}
         archived={archived}
         filtered={!!q}
-        storage={storage}
+        storage={storageView(storage, { spaceId: space, locked: focus.locked })}
       />
     </>
   );

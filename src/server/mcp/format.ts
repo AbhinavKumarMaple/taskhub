@@ -254,12 +254,12 @@ const plural = (n: number, word: string) => `${n.toLocaleString("en-US")} ${word
 const sizeText = (bytes: number) =>
   bytes < 1024 ? `${bytes} B` : bytes < 1_048_576 ? `${Math.round(bytes / 1024)} KB` : `${(bytes / 1_048_576).toFixed(1)} MB`;
 
-/** `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, seq 43, changed 2026-12-24 by owner. <description>` */
+/** `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, 12 images (4.2 MB), seq 43, changed 2026-12-24 by owner. <description>` */
 export function canvasLine(c: CanvasSummary): string {
   const description = oneLine(c.description);
   return [
     `${c.ref} "${oneLine(c.title).replaceAll('"', "'")}" (${c.space.name}${c.folder ? `, folder "${oneLine(c.folder).replaceAll('"', "'")}"` : ""}) ${plural(c.frameCount, "frame")}, ${plural(c.elementCount, "element")}, ` +
-      `seq ${c.seq}, changed ${iso(c.updatedAt)} by ${c.updatedBy}${c.archivedAt ? ", archived" : ""}.`,
+      `${c.imageCount > 0 ? `${plural(c.imageCount, "image")} (${sizeText(c.imageBytes)}), ` : ""}seq ${c.seq}, changed ${iso(c.updatedAt)} by ${c.updatedBy}${c.archivedAt ? ", archived" : ""}.`,
     c.frames ? `frames: ${c.frames.join(", ") || "none"}.` : "",
     cut(description, LIST_DESCRIPTION_MAX),
   ]

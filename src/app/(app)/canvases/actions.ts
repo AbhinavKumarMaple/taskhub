@@ -47,6 +47,14 @@ export async function deleteCanvasAction(ref: string) {
   return runAction((a) => svc.deleteCanvas(a, ref));
 }
 
+/**
+ * "Remove unused images" on the Canvases page: the images of the focused Space (of every Space under
+ * All Spaces) that nothing can bring back. Answers how many went and how many bytes that freed.
+ */
+export async function removeUnusedImagesAction() {
+  return runAction((a) => svc.removeUnusedImages(a));
+}
+
 // ── Versions (8.10) ──────────────────────────────────────────────────────────
 
 /** The list of the panel and the last 20 activity lines of the canvas. Every version action answers with it. */
@@ -119,11 +127,12 @@ export async function createShareAction(ref: string, input: CreateShareBody, opt
 }
 
 /** `expiresIn` counts from now, and null makes the link permanent. A field that is left out stays as it is. */
-export async function updateShareAction(ref: string, id: string, input: { label?: string; expiresIn?: number | null }, opts: Options = {}) {
+export async function updateShareAction(ref: string, id: string, input: { label?: string; expiresIn?: number | null; directRequests?: boolean }, opts: Options = {}) {
   return runAction(async (a) => {
-    const { label, expiresIn } = input;
+    const { label, expiresIn, directRequests } = input;
     await svc.updateShare(a, ref, id, {
       ...(label === undefined ? {} : { label }),
+      ...(directRequests === undefined ? {} : { directRequests }),
       ...(expiresIn === undefined ? {} : expiresIn === null ? { expiresAt: null } : { expiresIn }),
     });
     return { data: await sharesData(a, ref, await requestOrigin()) };
@@ -131,9 +140,17 @@ export async function updateShareAction(ref: string, id: string, input: { label?
 }
 
 /** Cannot be undone. `removeImages` also takes the images an edit link uploaded off the canvas. */
-export async function revokeShareAction(ref: string, id: string, input: { removeImages?: boolean } = {}, opts: Options = {}) {
+export async function revokeShareAction(ref: string, id: string, input: { removeImages?: boolean; purgeRequests?: boolean } = {}, opts: Options = {}) {
   return runAction(async (a) => {
-    const result = await svc.revokeShare(a, ref, id, { removeImages: input.removeImages === true });
+    const result = await svc.revokeShare(a, ref, id, { removeImages: input.removeImages === true, purgeRequests: input.purgeRequests === true });
+    return { result, data: await sharesData(a, ref, await requestOrigin()) };
+  }, opts);
+}
+
+/** Removes what a link's guests asked and no chat has taken (section 15). The link itself stays as it is. */
+export async function purgeShareRequestsAction(ref: string, id: string, opts: Options = {}) {
+  return runAction(async (a) => {
+    const result = await svc.purgeShareRequests(a, ref, id);
     return { result, data: await sharesData(a, ref, await requestOrigin()) };
   }, opts);
 }

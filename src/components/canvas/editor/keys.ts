@@ -188,6 +188,7 @@ export function editorShortcuts(guest: boolean): [string, string][] {
     ["Alt+O", "Show or hide the outline"],
     ["Alt+N, Alt+Shift+N", "Go to the next or the previous unseen change"],
     ["Alt+I", "Collapse the inspector, or let it open on selection again"],
+    ["Alt+A, Alt+R", "Ask the chat about the selection, and open the list of requests"],
     ["Enter", "Select the focused element. On a selected one: edit its text or open it."],
     ["Shift+Enter", "Add the focused element to the selection, or take it out"],
     ["F2", "Edit the text, or open the image, the comparison or the chart data"],

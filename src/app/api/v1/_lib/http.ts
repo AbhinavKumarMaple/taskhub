@@ -7,7 +7,9 @@ import { getApiAccess } from "@/server/auth";
 import { unstable_rethrow } from "next/navigation";
 import { errorResponse, Forbidden, Invalid } from "@/server/errors";
 import { readLimited } from "@/server/request-body";
+import { touchPresenceQuietly, waitingFor } from "@/server/service/request-pulse";
 import { assertAppHost, requestHost } from "@/server/share-origin";
+import { REQUESTS_HEADER } from "@/lib/canvas/requests";
 
 export { ASSET_CSP, assetResponse, type AssetBody } from "@/server/asset-response";
 
@@ -126,23 +128,46 @@ function hostOf(origin: string): string | null {
  */
 export function api<P = Record<string, never>>(
   fn: (c: ApiContext<P>) => Promise<unknown>,
-  opts: { status?: number } = {},
+  /** `notice: false` leaves out the waiting header and the presence record, for the two routes that handle them themselves. */
+  opts: { status?: number; notice?: boolean } = {},
 ) {
   return async (req: Request, ctx?: RouteCtx<P>): Promise<Response> => {
+    let agent: Access | undefined;
     try {
       assertAppHost(req);
       const url = new URL(req.url);
       const access = await getApiAccess(req, { spaceKeys: url.searchParams.get("space_key") ?? undefined });
       if ((access.spaces === "all" || access.owner === true) && req.method !== "GET" && req.method !== "HEAD") assertSameOrigin(req);
       const params = ctx ? await ctx.params : ({} as P);
+      agent = access;
       const out = await fn({ req, url, access, params, query: queryObject(url) });
-      if (out instanceof Response) return out;
-      return Response.json(out, { status: opts.status ?? 200, headers: NO_STORE });
+      const res = out instanceof Response ? out : Response.json(out, { status: opts.status ?? 200, headers: NO_STORE });
+      return opts.notice === false ? res : await withRequestNotice(res, access);
     } catch (err) {
       unstable_rethrow(err); // let Next see its own prerender/dynamic signals
-      return errorResponse(err);
+      const res = errorResponse(err);
+      return agent && opts.notice !== false ? await withRequestNotice(res, agent) : res;
     }
   };
+}
+
+/**
+ * What every answer to a chat carries (docs/canvas/SPEC.md 15.5): the `X-Taskhub-Requests` header
+ * with the number of canvas requests that wait for the chat's Spaces, left out when none do. The
+ * same call records that a chat is connected to those Spaces. Both are hints: a failure here never
+ * changes the answer. The owner's calls get no header and record nothing.
+ */
+async function withRequestNotice(res: Response, access: Access): Promise<Response> {
+  if (access.spaces === "all" || access.owner === true || !access.spaces.length) return res;
+  try {
+    const now = new Date();
+    // Side by side: each is at most one statement, and most calls of a burst find both in memory.
+    const [waiting] = await Promise.all([waitingFor(access, now), touchPresenceQuietly(access, now)]);
+    if (waiting > 0) res.headers.set(REQUESTS_HEADER, String(waiting));
+  } catch {
+    console.error("request notice: could not be added");
+  }
+  return res;
 }
 
 export function textResponse(text: string, contentType = "text/plain; charset=utf-8"): Response {

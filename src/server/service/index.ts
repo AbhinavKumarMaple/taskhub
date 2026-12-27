@@ -19,6 +19,8 @@ export * from "./canvas-versions";
 export * from "./canvas-assets";
 export * from "./canvas-svg";
 export * from "./canvas-shares";
+export * from "./canvas-requests";
+export { forgetRequestMemory, readPresence, touchPresence, touchPresenceQuietly, waitingCount, waitingFor } from "./request-pulse";
 export * from "./search";
 export * from "./statistics";
 export * from "./activity";

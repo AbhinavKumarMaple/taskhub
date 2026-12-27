@@ -6,6 +6,7 @@ import type {
   deleteVersionAction,
   loadSharesAction,
   loadVersionsAction,
+  purgeShareRequestsAction,
   renameVersionAction,
   restoreVersionAction,
   revokeShareAction,
@@ -29,6 +30,7 @@ export type PanelActions = {
   createShare: typeof createShareAction;
   updateShare: typeof updateShareAction;
   revokeShare: typeof revokeShareAction;
+  purgeShareRequests: typeof purgeShareRequestsAction;
 };
 
 type SharesListener = (data: SharesData) => void;

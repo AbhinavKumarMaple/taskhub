@@ -43,6 +43,15 @@ export function defaultSpaceId(spaces: SpaceRef[], selected?: string | null): st
  * Search box (`?q=`, debounced) plus a "Show archived" toggle (`?archived=1`). Keeps every other param,
  * including `?space=`.
  */
+/** A link in a list toolbar that turns a view of the list on and off, such as "Show archived". */
+export function toggleLinkClass(on: boolean, className?: string) {
+  return cn(
+    "inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition-colors",
+    on ? "border-accent bg-accent-soft text-accent-soft-fg" : "border-border text-fg-muted hover:bg-surface-2 hover:text-fg",
+    className,
+  );
+}
+
 export function ListToolbar({ placeholder, children }: { placeholder: string; children?: React.ReactNode }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -86,12 +95,7 @@ export function ListToolbar({ placeholder, children }: { placeholder: string; ch
         href={withParams(sp, { archived: archived ? null : "1" }, pathname)}
         scroll={false}
         aria-pressed={archived}
-        className={cn(
-          "ml-auto inline-flex h-7 items-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition-colors",
-          archived
-            ? "border-accent bg-accent-soft text-accent-soft-fg"
-            : "border-border text-fg-muted hover:bg-surface-2 hover:text-fg",
-        )}
+        className={toggleLinkClass(archived, "ml-auto")}
       >
         <Archive className="size-3.5" aria-hidden />
         {archived ? "Showing archived" : "Show archived"}

@@ -132,13 +132,27 @@ describe("a share link reaches one canvas and nothing else (rows 9 and 23)", () 
     }
   });
 
+  it("has no request function for a link that takes an Access or a Space id", () => {
+    const text = source(path.join(ROOT, "src/server/service/canvas-requests.ts")).replace(/\n\s*/g, " ");
+    const signatures = [...text.matchAll(/export (?:async )?function (share[A-Z]\w*)\(([^)]*)\)/g)];
+    expect(signatures.map((m) => m[1]).sort()).toEqual(["shareCancelRequest", "shareCreateRequest", "shareEditRequest", "shareListRequests", "shareRequestSnapshot"]);
+    for (const [, name, params] of signatures) {
+      expect([name, /\baccess\b|Access|spaceId|spaces/.test(params)]).toEqual([name, false]);
+      expect([name, params.trim().startsWith("resolved: ResolvedShare")]).toEqual([name, true]);
+    }
+  });
+
   it("builds no Access, reads no cookie and calls only the share functions in the public routes and the page", () => {
     expect(SHARE_SOURCES.length).toBeGreaterThanOrEqual(10);
     for (const file of SHARE_SOURCES) {
       const text = source(file);
       const name = path.relative(ROOT, file);
       expect([name, /@\/server\/auth|next\/headers|cookies\(|getApiAccess|getOwnerAccess|requireOwner|OWNER_ACCESS|spaces:\s*\[|spaces:\s*"all"/.test(text)]).toEqual([name, false]);
-      for (const m of text.matchAll(/from "(@\/server\/service[^"]*)"/g)) expect([name, m[1]]).toEqual([name, "@/server/service/canvas-shares"]);
+      // The request routes of a link call the share functions of the request service (section 15), and nothing else of it.
+      for (const m of text.matchAll(/from "(@\/server\/service[^"]*)"/g))
+        expect([name, ["@/server/service/canvas-shares", "@/server/service/canvas-requests"].includes(m[1])]).toEqual([name, true]);
+      for (const m of text.matchAll(/import \{([^}]*)\} from "@\/server\/service\/canvas-requests"/g))
+        for (const imported of m[1].split(",").map((part) => part.trim()).filter(Boolean)) expect([name, imported.startsWith("share")]).toEqual([name, true]);
       expect([name, /access-control-allow/i.test(text)]).toEqual([name, false]);
     }
   });

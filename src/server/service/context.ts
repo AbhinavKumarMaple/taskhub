@@ -137,7 +137,7 @@ export function diff(before: Record<string, unknown>, after: Record<string, unkn
 }
 
 /** Atomically bump a named counter (milestone / document / decision / canvas) and return the new value. */
-export async function nextCounter(tx: DbOrTx, name: "milestone" | "document" | "decision" | "canvas"): Promise<number> {
+export async function nextCounter(tx: DbOrTx, name: "milestone" | "document" | "decision" | "canvas" | "request"): Promise<number> {
   const [row] = await tx
     .insert(counters)
     .values({ name, value: 1 })

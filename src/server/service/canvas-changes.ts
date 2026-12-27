@@ -8,6 +8,8 @@ import { parseCanvas, seqNumber } from "../validation";
 import type { Access, CanvasChanges, CanvasElement, RemovedElement } from "@/lib/types";
 import { toElement } from "./canvas-elements";
 import { canvasRead, loadCanvas } from "./canvases";
+import { isOwner } from "./context";
+import { requestPulse } from "./request-pulse";
 
 /**
  * The changes after `since` for a canvas row the caller has already read. The `seq` returned is the
@@ -43,6 +45,8 @@ export async function getChanges(access: Access, ref: string, since: number): Pr
     return {
       ...(await changesSince(q, canvas, from)),
       canvas: { ref: canvas.ref, title: canvas.title, description: canvas.description, archivedAt: canvas.archivedAt },
+      // The owner's editor polls this feed and not `seq`: the requests marker rides on it, so the page asks once.
+      ...(isOwner(access) ? { requests: await requestPulse(q, canvas) } : {}),
     };
   });
 }

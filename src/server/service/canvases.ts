@@ -24,7 +24,9 @@ import { fieldList } from "@/lib/field-labels";
 import type { Access, CanvasElement, CanvasFolder, CanvasFull, CanvasSeq, CanvasSummary, FolderRename, FrameIndexEntry } from "@/lib/types";
 import { cleanupOrphanAssets } from "./canvas-assets";
 import { canvasRead, canvasTx, pgCode } from "./canvas-db";
+import { canvasImageUsage, NO_IMAGES, type CanvasImageUsage } from "./canvas-storage";
 import { toElement } from "./canvas-elements";
+import { requestPulse } from "./request-pulse";
 import {
   allWordsMatch,
   archivedFilter,
@@ -85,6 +87,7 @@ const summaryCols = (now: Date) => ({
   elementCount: sql<number>`(select count(*)::int from canvas_elements e where e.canvas_id = "canvases"."id" and e.deleted_at is null)`,
   elementSeq: sql<number>`(select coalesce(max(e.seq), 0)::int from canvas_elements e where e.canvas_id = "canvases"."id" and e.deleted_at is null)`,
   activeLinks: sql<number>`(select count(*)::int from canvas_shares s where s.canvas_id = "canvases"."id" and s.revoked_at is null and (s.expires_at is null or s.expires_at > ${stamp(now)}))`,
+  pendingRequests: sql<number>`(select count(*)::int from canvas_requests r where r.canvas_id = "canvases"."id" and r.status = 'pending_approval')`,
 });
 
 type SummaryRow = {
@@ -94,9 +97,11 @@ type SummaryRow = {
   elementCount: number;
   elementSeq: number;
   activeLinks: number;
+  pendingRequests: number;
 };
 
-function toSummary(r: SummaryRow): CanvasSummary {
+/** `owner` is whether the reader is the owner: a chat never learns that a guest's request waits for approval (15.4). */
+function toSummary(r: SummaryRow, owner: boolean, images: CanvasImageUsage = NO_IMAGES): CanvasSummary {
   return {
     id: r.c.id,
     ref: r.c.ref,
@@ -109,6 +114,9 @@ function toSummary(r: SummaryRow): CanvasSummary {
     frameCount: Number(r.frameCount),
     elementCount: Number(r.elementCount),
     activeLinks: Number(r.activeLinks),
+    imageBytes: images.imageBytes,
+    imageCount: images.imageCount,
+    pendingRequests: owner ? Number(r.pendingRequests) : 0,
     createdBy: r.c.createdBy,
     updatedBy: r.c.updatedBy,
     createdAt: r.c.createdAt,
@@ -137,13 +145,14 @@ function frameEntry(frame: Extract<CanvasElement, { kind: "frame" }>, stats: { e
 const byPlace = (a: FrameIndexEntry, b: FrameIndexEntry) => a.x - b.x || a.y - b.y || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 
 /** The canvas with its frames index. The canvas row is read first and the element rows second (5.10). */
-async function full(q: DbOrTx, id: number, opts: { include?: "elements"; now?: Date } = {}): Promise<CanvasFull> {
+async function full(q: DbOrTx, access: Access, id: number, opts: { include?: "elements"; now?: Date } = {}): Promise<CanvasFull> {
   const [r] = await q
     .select(summaryCols(opts.now ?? new Date()))
     .from(canvases)
     .innerJoin(spaces, eq(spaces.id, canvases.spaceId))
     .where(eq(canvases.id, id));
   if (!r) throw new NotFound("Canvas not found");
+  const images = (await canvasImageUsage(q, [id])).get(id);
   const live = and(eq(canvasElements.canvasId, id), isNull(canvasElements.deletedAt));
   const stats = new Map<string | null, { elements: number; seq: number }>();
   let frames: Extract<CanvasElement, { kind: "frame" }>[];
@@ -169,7 +178,7 @@ async function full(q: DbOrTx, id: number, opts: { include?: "elements"; now?: D
     for (const g of grouped) stats.set(g.frame, { elements: Number(g.elements), seq: Number(g.seq) });
   }
   return {
-    ...toSummary(r),
+    ...toSummary(r, isOwner(access), images),
     frames: frames.map((f) => frameEntry(f, stats.get(f.id))).sort(byPlace),
     looseCount: stats.get(null)?.elements ?? 0,
     ...(elements ? { elements } : {}),
@@ -259,8 +268,12 @@ export async function renameCanvasFolder(access: Access, input: { from: string; 
   });
 }
 
-/** Newest change first. With `task`, only canvases that hold a live frame or compare with that task. */
-export async function listCanvases(access: Access, input: ListCanvasesInput = {}): Promise<CanvasSummary[]> {
+/**
+ * Newest change first. With `task`, only canvases that hold a live frame or compare with that task.
+ * `images: false` leaves the image figures at 0 and skips their aggregate query, for a caller that
+ * shows no sizes: the switcher of an open canvas, the sidebar's marks, the Archive page.
+ */
+export async function listCanvases(access: Access, input: ListCanvasesInput = {}, opts: { images?: boolean } = {}): Promise<CanvasSummary[]> {
   assertStorable(input);
   const p = parse(listCanvasesInput, input);
   return canvasRead("list", async () => {
@@ -282,7 +295,9 @@ export async function listCanvases(access: Access, input: ListCanvasesInput = {}
         ),
       )
       .orderBy(desc(canvases.updatedAt), desc(canvases.id));
-    const out = rows.map(toSummary);
+    // One aggregate query for the image figures of the whole list.
+    const images = opts.images === false ? new Map<number, never>() : await canvasImageUsage(q, rows.map((r) => r.c.id));
+    const out = rows.map((r) => toSummary(r, isOwner(access), images.get(r.c.id)));
     if (!p.task || !out.length) return out;
 
     const holders = await q
@@ -313,14 +328,23 @@ export async function getCanvas(access: Access, ref: string, opts: { include?: "
   return canvasRead(ref, async () => {
     const q = await getDb();
     const canvas = await loadCanvas(q, access, ref);
-    return full(q, canvas.id, { include: p.include });
+    return full(q, access, canvas.id, { include: p.include });
   });
 }
 
-/** One single-row select. The static view polls it. */
-export async function getCanvasSeq(access: Access, ref: string): Promise<CanvasSeq> {
-  const canvas = await canvasRead(ref, async () => loadCanvas(await getDb(), access, ref));
-  return { seq: canvas.seq, archivedAt: canvas.archivedAt };
+/**
+ * One single-row select, which the static view polls. For the owner a second small query adds
+ * `requests`: the marker that moves when a request of the canvas changes, the counts and whether a
+ * chat is connected (15.6). A chat gets `seq` and `archivedAt` alone.
+ */
+export async function getCanvasSeq(access: Access, ref: string, now: Date = new Date()): Promise<CanvasSeq> {
+  return canvasRead(ref, async () => {
+    const q = await getDb();
+    const canvas = await loadCanvas(q, access, ref);
+    const out: CanvasSeq = { seq: canvas.seq, archivedAt: canvas.archivedAt };
+    if (isOwner(access)) out.requests = await requestPulse(q, canvas, now);
+    return out;
+  });
 }
 
 // ── Writing ──────────────────────────────────────────────────────────────────
@@ -383,7 +407,7 @@ export async function createCanvas(
     });
     return { id: row.id, existing: false };
   });
-  const canvas = await canvasRead("(new)", async () => full(await getDb(), made.id));
+  const canvas = await canvasRead("(new)", async () => full(await getDb(), access, made.id));
   return made.existing ? { ...canvas, existing: true } : canvas;
 }
 
@@ -421,7 +445,7 @@ export async function updateCanvas(
     });
     return cur.id;
   });
-  return canvasRead(ref, async () => full(await getDb(), id));
+  return canvasRead(ref, async () => full(await getDb(), access, id));
 }
 
 async function setArchived(access: Access, ref: string, archived: boolean): Promise<CanvasFull> {
@@ -447,7 +471,7 @@ async function setArchived(access: Access, ref: string, archived: boolean): Prom
     });
     return cur.id;
   });
-  return canvasRead(ref, async () => full(await getDb(), id));
+  return canvasRead(ref, async () => full(await getDb(), access, id));
 }
 
 export const archiveCanvas = (access: Access, ref: string) => setArchived(access, ref, true);

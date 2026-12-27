@@ -4,7 +4,8 @@ import { BarChart3, Check, ChevronRight, Columns2, Download, Frame, Image as Ima
 import { useRef, useState, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { cn } from "@/lib/cn";
-import { relativeTime } from "@/lib/format";
+import { pluralize, relativeTime } from "@/lib/format";
+import { formatSize } from "@/lib/canvas/storage";
 import type { ElementKind } from "@/lib/canvas/types";
 import { arrivalText, type Arrival, type CanvasRow } from "./canvas-view";
 
@@ -71,6 +72,7 @@ export function OutlinePanel({
   header,
   editing,
   onExportFrame,
+  images,
 }: {
   rows: readonly CanvasRow[];
   /** The elements this browser has not seen yet. A row leaves the set, and loses its dot, when its element was looked at. */
@@ -92,6 +94,8 @@ export function OutlinePanel({
    * menu holds it.
    */
   onExportFrame?: (id: string) => void;
+  /** Owner page only: what the images this canvas uses take, each image once. A quiet line in the footer. */
+  images?: { bytes: number; count: number };
 }) {
   const [filter, setFilter] = useState("");
   /** Groups the person opened or closed. The others follow the default. */
@@ -346,6 +350,11 @@ export function OutlinePanel({
         })}
       </div>
 
+      {images && (
+        <p className="shrink-0 border-t border-border px-3 py-2 text-xs text-fg-subtle tabular-nums" title="The images this canvas uses, each counted once">
+          {images.count === 0 ? "No images on this canvas" : `${pluralize(images.count, "image")}, ${formatSize(images.bytes)}`}
+        </p>
+      )}
       <label className="flex shrink-0 cursor-pointer items-center justify-between gap-2 border-t border-border px-3 py-2 text-xs text-fg-muted">
         Announce changes
         <button

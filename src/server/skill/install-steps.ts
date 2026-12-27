@@ -11,22 +11,25 @@ export function buildSkillInstallSteps(origin: string, version: string = SKILL_V
   const install = (dir: string) => `  mkdir -p ${dir}/scripts
   curl -fsS ${skill}/SKILL.md -o ${dir}/SKILL.md
   curl -fsS ${skill}/th -o ${dir}/scripts/th
-  chmod +x ${dir}/scripts/th`;
+  curl -fsS ${skill}/stop-hook -o ${dir}/scripts/stop-hook
+  chmod +x ${dir}/scripts/th ${dir}/scripts/stop-hook`;
   return `Taskhub skill: install steps for an AI
 Skill version: ${version}
 Site: ${base}
 
-Taskhub is the owner's task tracker. Its skill is a folder named taskhub with two files:
+Taskhub is the owner's task tracker. Its skill is a folder named taskhub with three files:
 
-  SKILL.md     the instructions: when to track work, and how
-  scripts/th   a bash script that calls the Taskhub API at ${base}/api/v1 (needs bash and curl)
+  SKILL.md            the instructions: when to track work, and how
+  scripts/th          a bash script that calls the Taskhub API at ${base}/api/v1 (needs bash and curl)
+  scripts/stop-hook   a bash script for Claude Code's Stop hook (optional, see step 5)
 
-Fetch both from this site. No token is needed to fetch them:
+Fetch them from this site. No token is needed to fetch them:
 
   ${skill}/SKILL.md
   ${skill}/th
+  ${skill}/stop-hook
 
-1. Save the two files
+1. Save the three files
 
 Claude Code:
 
@@ -37,10 +40,10 @@ Codex:
 ${install("~/.codex/skills/taskhub")}
 
   Codex reads skills from $CODEX_HOME/skills (default ~/.codex/skills). If your version keeps skills
-  somewhere else (some use ~/.agents/skills), save the same two files in a taskhub folder there.
+  somewhere else (some use ~/.agents/skills), save the same three files in a taskhub folder there.
 
-Another tool with a skills folder: save the same two files as <skills folder>/taskhub/SKILL.md and
-<skills folder>/taskhub/scripts/th, and make th executable.
+Another tool with a skills folder: save the same files as <skills folder>/taskhub/SKILL.md,
+<skills folder>/taskhub/scripts/th and <skills folder>/taskhub/scripts/stop-hook, and make the two scripts executable.
 
 An AI with no skill system: read ${skill}/SKILL.md and follow it as instructions for this chat. Save th
 anywhere you can run it, make it executable (chmod +x th), and call it by its path.
@@ -71,7 +74,22 @@ skill for all tracking, as SKILL.md says.
 4. Updates
 
   th version   prints the installed version and this site's, and says if an update exists
-  th update    downloads both files again into the skill folder th runs from
+  th update    downloads the three files again into the skill folder th runs from
+
+Coming from a version before 2026-12-27, run th update twice: the first run brings the new th, and the
+second brings scripts/stop-hook, which the old th did not fetch.
+
+5. Canvas requests (optional)
+
+The owner can send a request from a canvas, with the elements they selected. th tells you when one waits
+(a line on stderr), th listen waits for one, and SKILL.md says how to handle one. A chat that runs th listen
+asks the site every 30 seconds, which keeps its database awake: the stop hook alone costs nothing while idle.
+
+scripts/stop-hook makes a Claude Code chat handle a waiting request before it stops. Do NOT add it to any
+settings file yourself. Give the owner this line to add once to ~/.claude/settings.json, with the real path:
+
+  th hook      prints the path and the entry:
+  {"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<absolute path>/skills/taskhub/scripts/stop-hook","timeout":5}]}]}}
 
 The guide at ${base}/api/v1 also names the current skill version. You are reading the steps for version ${version}.
 `;

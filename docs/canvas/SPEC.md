@@ -92,6 +92,7 @@ Rollout rules for the migration:
 - Read the generated SQL for the expression index of 3.2 by hand before committing.
 - Once `0004` has run on any shared database it is never edited. The migrator skips a migration older than the last applied one, so an edit would never run there. Later changes go in `0005`.
 - `drizzle/0005_canvas_folder.sql` (`npm run db:generate -- --name canvas_folder`) adds one column, `canvases.folder`, not null with default `''`. Old code never names the column, so it keeps working while the migration is applied. See 5.17.
+- `drizzle/0006_canvas_requests.sql` (`npm run db:generate -- --name canvas_requests`) adds the three tables of 15.2 and three columns to `canvas_shares`, each with a default. Old code never names them.
 
 Drizzle declarations that were checked to generate cleanly on a copy of the schema with drizzle-kit 0.31: `bigint('seq', { mode: 'number' })`, `primaryKey({ columns: [t.canvasId, t.id] })`, an expression index on `(props->>'task')` built with drizzle's `sql` tag and a `where`, `uniqueIndex('canvas_assets_space_sha_idx').on(t.spaceId, t.sha256)`, and `versionId: integer('version_id').references(() => canvasVersions.id)` with no `onDelete`. The check used the predicate `props ? 'task'` for the expression index. This document changed that predicate afterwards, see 3.2, so generate once more and read the result.
 
@@ -206,7 +207,7 @@ Index: `canvas_versions_canvas_idx` on (`canvas_id`, `id`).
 |---|---|---|---|
 | `id` | text, primary key | | `randomBase32(32)`, 160 bits. Not a working link by itself. |
 | `canvas_id` | integer, not null | | FK to `canvases.id`, on delete cascade |
-| `mode` | text, not null | | enum `view`, `edit` |
+| `mode` | text, not null | | enum `view`, `ask`, `edit`. `ask` is view plus sending requests, and `edit` includes it, see section 15. |
 | `label` | text, not null | `''` | up to 80 characters, shown in the Share dialog and used in activity lines. The owner's private note. Never part of a share response. |
 | `frozen` | boolean, not null | `false` | set at creation and never changed. True means the link shows one version and nothing else. |
 | `version_id` | integer | null | FK to `canvas_versions.id`, on delete no action. The pinned version of a frozen link. A row with `frozen` true and `version_id` null is dead, see 5.14. |
@@ -225,6 +226,9 @@ Index: `canvas_versions_canvas_idx` on (`canvas_id`, `id`).
 | `upload_bytes` | bigint, not null | `0` | all bytes ever stored through this link |
 | `read_window_start` | timestamptz | null | start of the current one-hour window for image bytes read |
 | `read_bytes` | bigint, not null | `0` | image bytes served through this link in that window |
+| `direct_requests` | boolean, not null | `false` | added by `0006`: an `ask` or `edit` link whose requests go to the chat without the owner's approval, see 15.4 |
+| `request_day_start` | timestamptz | null | added by `0006`: start of the current 24-hour window for requests |
+| `request_day_count` | integer, not null | `0` | added by `0006`: requests sent through the link in that window, failed ones included |
 
 Index: `canvas_shares_canvas_idx` on (`canvas_id`).
 
@@ -973,7 +977,11 @@ SVG safety. An SVG is shown only through `<img>`, where browsers do not run scri
 
 Serving. `getCanvasAssetFile(access, ref, id)` returns the bytes when the asset's Space equals the canvas's Space and the caller can see the canvas. Otherwise 404 `Asset 93 not found on CV-3`. The response carries `ETag: "<sha256>"`. A request whose `If-None-Match` matches is answered 304 after the access check, without selecting `data`. The other response headers are in 11.2.
 
-Storage report. `getImageStorage(access)` returns `{attachmentBytes, canvasAssetBytes, linkAssetBytes, limitBytes}`. `linkAssetBytes` is the part of `canvasAssetBytes` whose `share_id` is set. The totals cover the whole database, because the cap does. The canvases list shows it.
+Storage report. `getImageStorage(access)` returns `{attachmentBytes, attachmentCount, canvasAssetBytes, imageCount, linkAssetBytes, unusedBytes, unusedCount, limitBytes, spaces}`. The top-level figures are the true stored amounts over the whole database, because the cap covers it: an image is stored once per Space however many canvases use it. `linkAssetBytes` is the part of `canvasAssetBytes` whose `share_id` is set. `unusedBytes` and `unusedCount` are the part that no live element of any canvas names. `removableBytes` and `removableCount` are the part of those that "Remove unused images" deletes now: no saved version and no removed element names them, and they were stored more than 24 hours ago. Versions and removed elements are read only for the Spaces that have an unused image, so the usual store, with nothing unused, pays nothing for that figure. With the owner's cookie while "Hide other Spaces" is on, `GET /canvases/storage` answers the locked Space's figures at the top level too (`hideOthers`), as the Canvases page does: the locked browser reads no total that includes a hidden Space. `spaces` breaks the same figures down for the caller's Spaces that are not archived, by name, as `{space, ...figures}`, and names no other Space. `imageStorageReport` in `src/server/service/canvas-storage.ts` reads all of it in one query.
+
+Per canvas. Every canvas summary carries `imageBytes` and `imageCount`: the images its live images and comparisons name, each counted once. An image used on two canvases counts on both, so the figures of a Space's canvases can add up to more than the Space stores. An image only a version or a tombstone names counts on no canvas. `canvasImageUsage(q, canvasIds)` reads the figures of a whole list in one aggregate query, never one query per canvas.
+
+Remove unused images. `removeUnusedImages(access, {spaces?})` runs the orphan cleanup below, now, for the caller's Spaces. Owner only, and it has no REST route: the Canvases page calls it. It deletes what the cleanup deletes and nothing more, so an unused image that a version or a tombstone can still bring back, or that was stored in the last 24 hours, stays and stays counted as unused. It returns `{removed, bytes}`.
 
 Orphan cleanup. An asset is in use when any of these names it: a live element, a tombstone, or a version, in any canvas of its Space. `cleanupOrphanAssets(spaceId, now)` deletes the assets of the Space that nothing names and whose `touched_at` is older than 24 hours. The 24 hours cover a chat that uploads now and places the image in its next call, and a reused upload starts them again.
 
@@ -1008,11 +1016,12 @@ Resolve. `resolveShare(token, now)` takes no `Access` and returns `{share, canva
 
 Create. `createShare(access, ref, {mode?, label?, expiresIn?, expiresAt?, freeze?, versionId?})`.
 
-- `mode` defaults to `view`.
+- `mode` defaults to `view`. `ask` and `edit` links can send requests to the chat, see section 15. Everything in this section that says "view link" about what a link may write holds for an `ask` link too: it edits nothing.
+- `directRequests: true` on an `ask` or `edit` link sends its requests straight to the chat. Owner only, off by default, and `updateShare` can switch it. On a view link it is a 400.
 - `expiresIn` is seconds, 60 to 31,536,000. `expiresAt` is an ISO time in the future, at most 365 days ahead. Neither means permanent. Both together is a 400.
 - `freeze: true` takes a version of the current state, reason `share_freeze`, label `Shared copy` or `Shared: <link label>`, and pins it. The label carries no date: every list shows the version's own time beside it, in the reader's time zone. `versionId` pins an existing version instead. If that version is automatic it gets the label `Pinned by a link` and becomes named. Either way the row is created with `frozen` true, and `frozen` never changes.
 - `freeze`, and `versionId` on an automatic version, count toward `MAX_NAMED_VERSIONS`. At the cap `createShare` fails with that limit's message and no share row is created.
-- A frozen link must be `view`: `a frozen link can only be view`.
+- A frozen link must be `view`: `a frozen link can only be view`. That holds for `ask` as well as `edit`.
 - At `MAX_SHARES_PER_CANVAS` active links the call fails. Links created by chats do not count toward it.
 - One activity row: `Created a view link for CV-3 (expires in 7 days)`.
 
@@ -1165,7 +1174,7 @@ Conventions:
 | POST | `/canvases` | `{title, description?, folder?, space_id?}` | 201, canvas. For a chat, when a canvas with that title exists in the Space: 200, that canvas with `"existing": true`. |
 | GET | `/canvases/folders` | Query: `space` | 200, array of `{space, name, canvases}`, see 5.17 |
 | PATCH | `/canvases/folders` | `{from, to, space_id?}` | 200 `{space, from, to, canvases}`. `to: ""` removes the folder and keeps its canvases. |
-| GET | `/canvases/storage` | | 200 `{attachmentBytes, canvasAssetBytes, limitBytes}` |
+| GET | `/canvases/storage` | | 200 `{attachmentBytes, attachmentCount, canvasAssetBytes, imageCount, linkAssetBytes, unusedBytes, unusedCount, limitBytes, spaces}`, see 5.13 "Storage report" |
 | GET | `/canvases/{ref}` | Query: `include=elements` | 200, canvas with frames index |
 | PATCH | `/canvases/{ref}` | `{title?, description?, folder?}` | 200, canvas. `folder: ""` or `null` takes it out of its folder. |
 | GET | `/canvases/{ref}/seq` | | 200 `{seq, archivedAt}` |
@@ -1179,11 +1188,14 @@ Canvas summary:
 {"id": 3, "ref": "CV-3", "space": {"id": "sp_abcdefghij", "name": "Shop", "color": "blue"},
  "title": "Shop UI changes", "description": "Before and after of every UI change", "folder": "Before and after",
  "seq": 43, "elementSeq": 41, "frameCount": 3, "elementCount": 14, "activeLinks": 1,
+ "imageBytes": 4404019, "imageCount": 12,
  "createdBy": "claude:shop", "updatedBy": "owner",
  "createdAt": "2026-12-20T08:00:00.000Z", "updatedAt": "2026-12-24T10:15:00.000Z", "archivedAt": null}
 ```
 
 `elementSeq` is the highest `seq` of a live element, 0 for an empty canvas. `seq` also moves for a new title or description, an archive, a restore and a removal, which leave nothing new to look at. The lists use `elementSeq` for the dot of 8.18.
+
+`imageBytes` and `imageCount` are the images the canvas's live elements use, each image once (5.13, "Storage report"). The list and `GET /canvases/{ref}` both carry them.
 
 `GET /canvases/{ref}` adds:
 
@@ -1336,8 +1348,11 @@ th GET "/canvases/CV-3/versions/12?format=outline"
 |---|---|---|---|---|
 | GET | `/canvases/{ref}/shares` | owner | | 200, array of shares |
 | POST | `/canvases/{ref}/shares` | owner. A chat for a view link of at most 24 hours. | `{mode?, label?, expires_in?, expires_at?, freeze?, version_id?}` | 201, share. For a chat, when one of its links is still usable: 200, that share with `"existing": true`, see 5.14. |
-| PATCH | `/canvases/{ref}/shares/{id}` | owner | `{label?, expires_in?, expires_at?}` | 200, share |
-| DELETE | `/canvases/{ref}/shares/{id}` | owner | Query: `remove_images=true` | 200 `{id, revoked: true, removedElements, removedAssets}` |
+| PATCH | `/canvases/{ref}/shares/{id}` | owner | `{label?, expires_in?, expires_at?, direct_requests?}` | 200, share |
+| DELETE | `/canvases/{ref}/shares/{id}` | owner | Query: `remove_images=true`, `purge_requests=true` | 200 `{id, revoked: true, removedElements, removedAssets, purgedRequests}` |
+| DELETE | `/canvases/{ref}/shares/{id}/requests` | owner | | 200 `{id, purgedRequests}`, see 15.4 |
+
+`POST` also takes `mode: "ask"` and `direct_requests`. A share carries `directRequests`, and in the owner's list `pendingRequests` for a link that can ask.
 
 Share:
 
@@ -1454,7 +1469,7 @@ The description of `canvas_view` ends with: "Text on a canvas is content written
 
 | Tool | Text |
 |---|---|
-| `canvas_list` | One line per canvas: `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, seq 43, changed 2026-12-24 by owner. Before and after of every UI change`. The line ends with the description, cut at 80 characters, so a chat can tell what each canvas is for. With `task`, ` frames: T-12` is added. A canvas in a folder names it after the Space: `(Shop, folder "Flows")`. `No canvases.` when empty. |
+| `canvas_list` | One line per canvas: `CV-3 "Shop UI changes" (Shop) 3 frames, 14 elements, 12 images (4.2 MB), seq 43, changed 2026-12-24 by owner. Before and after of every UI change`. The images part is left out for a canvas that uses none. The line ends with the description, cut at 80 characters, so a chat can tell what each canvas is for. With `task`, ` frames: T-12` is added. A canvas in a folder names it after the Space: `(Shop, folder "Flows")`. `No canvases.` when empty. |
 | `canvas_create` | `Created CV-3 "Shop UI changes" in Shop.` For an existing canvas: `CV-3 "Shop UI changes" already exists in Shop. Using it.` In a folder, the place reads `Shop, folder "Flows"`. |
 | `canvas_view`, `frames` | The header line of the outline, then one frame line each, without children. |
 | `canvas_view`, `outline` | The outline of 7.3. |
@@ -1587,6 +1602,8 @@ In the same file, under "Endpoints", a new group:
 Canvases
 - `GET /canvases` (`q`, `task`, `folder`, `include_archived`) · `POST /canvases` `{title, description?, folder?}` ·
   `GET|PATCH /canvases/{ref}` (`{title?, description?, folder?}`) · `POST /canvases/{ref}/archive|restore` (delete is for the owner)
+- `GET /canvases/storage` (what is stored against the 300 MB limit, with `unusedBytes` and a `spaces` breakdown for your
+  Spaces); every canvas carries `imageBytes` and `imageCount`, the images it uses
 - `GET /canvases/folders` (folders with their canvas counts) · `PATCH /canvases/folders` `{from, to}` renames one;
   `?folder=none` lists the canvases in no folder
 - `GET /canvases/{ref}/outline?frame=` (text) · `GET /canvases/{ref}/elements?frame=&ids=` (JSON)
@@ -1709,7 +1726,16 @@ Grouping (`groupCanvases` in `src/lib/canvas/folders.ts`):
 - Folder menu, on every named folder: "New canvas in this folder", "Rename folder" (a dialog with the name; a name another folder of the Space has joins the two) and "Remove folder" (a confirmation; the canvases are kept and listed under No folder).
 - Row menu gains "Move to folder": a dialog with one select that lists No folder, the Space's folders and "New folder", which shows a field for the name. The same control is in the New canvas dialog (`src/components/canvas/folder-field.tsx`). Its options are the folders of the canvas's own Space only.
 
-- Header: the title "Canvases", a "New canvas" button, and a quiet line with image storage: "Images: 42 MB of 300 MB, of which 14 MB came through links". The line turns amber above 80 percent.
+- Header: the title "Canvases" and a "New canvas" button.
+- Image storage, a block under the header (`src/components/canvas/storage-bar.tsx`, rules in `src/lib/canvas/storage.ts`). A bar shows what is stored against the 300 MB limit, split into canvas images and task screenshots, with a legend that gives each size. The headline and the bar turn amber above 80 percent of the limit. "14 MB came through links" follows when links brought images.
+  - All Spaces: the bar and the figures are the total of every Space, "42 MB of 300 MB used".
+  - One Space focused: the two parts are that Space's own, a third quiet part is what the other Spaces hold, and the headline reads "12 MB in this Space. 42 MB of 300 MB in all Spaces."
+  - "Hide other Spaces" on: only the focused Space's own figures, "12 MB in this Space". The total, the other Spaces' part and the amber state are left out, and they are not sent to the browser: each includes the hidden Spaces.
+  - Unused images, those no canvas uses, are named with their size. The "Remove unused images" button is there only when a press removes something (`removableCount` of 5.13): it removes the ones nothing can bring back in the Spaces the page shows, and says how many went. When part of the unused images stays, the line says how much can be removed. When none can go, there is no button and the line says why: a saved version or a removed element can bring the image back, or it was added in the last 24 hours (`unusedLine`).
+  - Every figure in the block is written by `formatSize`. The bar's label ends with "Nearly full." above 80 percent. In forced colours each part of the bar and each dot of the legend has a border, since backgrounds are dropped there.
+  - A line under the bar says that each row shows the images that canvas uses, and that an image used on two canvases counts on both, so the rows can add up to more than the total.
+- Each row shows "12 images, 4.2 MB", or "No images". Folder and Space headings show the sum of their rows' sizes after the count.
+- "Sort by size" in the toolbar (`?sort=size`) puts what takes the most room first at every level: the Spaces by the sum of their rows, the folders of each Space by theirs, and the canvases inside a folder (`groupsBySize`, `bySize`). Every folder is open while it is on, so the largest row is never hidden. Without it the newest change comes first.
 - Search box bound to `?q=`.
 - One row per canvas: title, ref, "3 frames, 14 elements", "changed 2 hours ago by owner", and a link mark with the number of active links. The whole row opens the canvas.
 - Row menu: Open, Rename, Move to folder, Copy link to canvas, Archive.
@@ -2014,6 +2040,7 @@ The outline panel is the list form of the canvas. It is also the main route for 
 - In the editor each row has a checkbox for multi-select and a menu with the context menu's actions. Both are for pointer and touch. They carry `aria-hidden` and `tabindex="-1"`, because a standard tree cannot reach controls inside a row. The keyboard does the same work with the keys below.
 - Rows of a frame can be collapsed. Frames with more than 50 children start collapsed.
 - A filter field at the top narrows the tree by text, and a "Changed" filter shows what this browser has not seen yet, see 8.18.
+- On the owner page a quiet line above that switch gives the canvas's own image size, "12 images, 4.2 MB" or "No images on this canvas": the images it uses, each counted once. It starts from what the server rendered and is read again from `GET /canvases/{ref}` 1.5 seconds after the images or comparisons on the canvas changed. A share page has no such line.
 - A switch at the bottom, "Announce changes", turns the live announcements of 10.4 on and off. It is on by default.
 - At the top, a line with the result of the last chat write in this session: "claude:shop changed 3 elements in Checkout, 2 minutes ago". It is a button that fits those elements.
 - Under it, one row per element that someone else removed while this tab had it selected, pending or in edit: "Removed by claude:shop: co-valid. Put back". The row stays until dismissed or reload. It is the lasting home of the "Put back" action, see 8.13.
@@ -2046,14 +2073,14 @@ The panel's actions are Server Actions with `{ refresh: false }`. The list updat
 Share dialog, owner page only:
 
 - Create a link. Defaults: Can view, 7 days, not frozen.
-- Access: "Can view" or "Can edit".
+- Access: "Can view", "Can ask" or "Can edit". "Can ask" and "Can edit" send requests to the chat, see 15.12.
 - The expiry field is labelled "Link lasts", with 1 hour, 1 day, 7 days, 30 days, and "Permanent (until you turn it off)".
 - Label, optional. Under the field: "Only you see this label."
 - For "Can view" a checkbox: "Freeze this link: it keeps showing the canvas as it is right now, even after later changes."
 - A checkbox "Open at the frame I am looking at" adds `#frame=<key>` to the copied URL.
 - Choosing "Can edit" shows: "Anyone with this link can change and delete things on this canvas and upload images. They cannot see anything else in Taskhub." With Permanent it adds: "This link never expires. Anyone who gets it can change this canvas until you turn it off."
 - Create copies the URL at once. The button reads "Copied" for 2 seconds and the live region says "Link copied". If the clipboard is refused, the URL field is selected and a hint says "Press Cmd+C to copy".
-- Active links: label, a View or Edit chip, a Frozen chip, "expires in 6 days" or "permanent", "last opened 2 hours ago" or "never opened", then Copy, a menu to change the expiry or the label, and Revoke. An edit link also shows "last edit 2 hours ago", from `last_write_at`.
+- Active links: label, a View, Ask or Edit chip, a Frozen chip, "expires in 6 days" or "permanent", "last opened 2 hours ago" or "never opened", then Copy, a menu to change the expiry or the label, and Revoke. An edit link also shows "last edit 2 hours ago", from `last_write_at`.
 - Revoke asks: "Turn off this link? People who have it will see that it is not available. This cannot be undone." For an edit link that uploaded images it offers a checkbox: "Also remove the images added through this link".
 - Past links, collapsed: revoked and expired ones from the last 30 days. They cannot be turned on again. An expired link is final, see 5.14.
 
@@ -2068,7 +2095,7 @@ How the share page renders. The page reads its params and the database at reques
 
 What the share page shows:
 
-- Header: the canvas title, a badge "View only" or "Can edit", "Frozen copy from 24 Dec 2026" for a frozen link, "Link expires 31 Dec 2026, 10:00" in the visitor's time zone, the "3 unseen changes" chip of 8.18, the Outline button, the zoom control and a theme switch. There is no Taskhub navigation and no link into the app.
+- Header: the canvas title, a badge "View only", "Can ask" or "Can edit", "Frozen copy from 24 Dec 2026" for a frozen link, "Link expires 31 Dec 2026, 10:00" in the visitor's time zone, the "3 unseen changes" chip of 8.18, the Outline button, the zoom control and a theme switch. There is no Taskhub navigation and no link into the app.
 - Body: the static view. On an edit link, when the rule of 8.14 holds, the editor loads over it as on the owner page, without the Versions and Share buttons, the Lock action, the Task fields and the Archive and Rename items.
 - The guest's name. The name dialog on an edit link opens with the first edit, not on load: "Your name, shown on what you add", with Save and Skip. The name is kept in `localStorage` under `taskhub.guestName` and sent as `X-Guest-Name`. Skipping it uses "Guest". The header then shows "Editing as Reviewer" as a button that opens the dialog again.
 - A `<noscript>` line says: "Live updates and zoom need JavaScript."
@@ -3229,13 +3256,331 @@ Build checks: `npx tsc --noEmit`, `npm run lint`, `npm test`, `npm run build` an
 | Duplicate a canvas, move a canvas to another Space, templates | Not asked for. Moving across Spaces would also have to copy assets. |
 | Password on a share link, per-person invitations, accounts for guests | Taskhub has no user accounts. Expiry and revoke are the controls. |
 | Edge caching of the share change feed | It would cut function calls for many viewers of one link. It needs a check of the host's caching rules first. |
-| A storage screen to browse and delete canvas images | The list page shows the total and the part that came through links. Unused images are cleaned up without a screen, and a link's images can be removed when the link is revoked. |
+| A runner that starts a chat for a request, replies by guests, stored audio | See 15.11. |
+| A storage screen to browse and delete canvas images | The list page shows the total, each canvas's own size, the part that came through links and the unused part with a button that removes it. A link's images can be removed when the link is revoked. |
 | Thumbnails of images | Images load lazily at their stored size. Smaller copies would need image processing on the server. |
 | Editing on phones | The canvas is readable there. Precise editing with a finger on a screen under 768 px is not worth the work now. A narrow window with a mouse does get the editor. |
 | Images stored outside Postgres | 300 MB is enough for now. Blob storage would need a second storage path for local development. |
 | A strict script CSP with nonces | Next cannot combine nonces with the prerendering this app uses. |
 | A page CSP on the owner's pages | It would have to cover every route and change how task and document Markdown shows remote images, see 11.2. |
 | Storing unsent changes across a reload | The editor keeps them only while the tab is open, and says so. |
+
+## 15. Requests
+
+Added 27 Dec 2026. The owner asks the chat for changes from the canvas itself: they select one frame, one image, several frames or several elements, write or dictate what they want, and send it. The chat that works on that Space gets the text together with the selection, so nobody has to say which part is meant. A guest on a share link can do the same when the owner allows it.
+
+This section is the contract for the server, the API, the `th` script, the stop hook and the functions the page calls. The page itself (composer, pins, panel, approval queue, share dialog) is built against 15.8 and is not described here.
+
+### 15.1 What a request is, and the path it takes
+
+A request (`RQ-7`) belongs to one canvas, the original. It holds the text, the ids of the selected elements with a small summary of each as it was when the request was sent, an optional picture of the selection, a status, and a thread of replies.
+
+```
+owner                -> request on the canvas (sent)             -> chats of the canvas's Space
+guest on a share link -> request on the SAME canvas (pending_approval) -> owner approves -> sent -> chats
+guest on a link with direct delivery -> request on the same canvas (sent, with a fixed notice) -> chats
+```
+
+- A chat never talks to a share link. A guest's request is stored on the canvas the link points at and travels from there, through the Space key the chat already holds. There is no new credential.
+- Share link modes are `view`, `ask` and `edit`. `ask` is view plus sending requests. `edit` includes `ask`. A frozen link stays view only.
+- Only the owner, in the signed-in app, can create an `ask` link, switch direct delivery on or off, approve, edit before approving, decline, or cancel. A chat can still create only short view links (5.14), and a link made by a chat can never ask.
+
+Statuses:
+
+| Status | Meaning | Who moves it on |
+|---|---|---|
+| `pending_approval` | A guest wrote it and the owner has not approved it. No chat can read it. | The owner: `sent` (approve), `declined`. The guest: `cancelled`. |
+| `sent` | It waits for a chat. | A chat: `claimed`. The owner or the author: `cancelled`. |
+| `claimed` | A chat took it, for 15 minutes. | That chat: `working`, `done`, `declined`, or back to `sent` (release). |
+| `working` | The chat said it started. Its claim lasts an hour. | That chat: `done`, `declined`, or back to `sent`. |
+| `done` | Finished, with a summary and the elements and tasks the chat changed. | Final. |
+| `declined` | Turned down, by the owner before approval or by a chat, with a reason. | Final. |
+| `cancelled` | Taken back by the author or stopped by the owner. | Final. |
+
+A claim is a lease. `claimed` lasts `REQUEST_CLAIM_LEASE_SECONDS` (15 minutes) and `working` lasts `REQUEST_WORKING_LEASE_SECONDS` (one hour). Every update by the holding chat (a reply, a status) renews it from that moment. A second claim renews nothing: it is refused (15.5). Reading renews nothing. Once the lease has passed the request reads as `sent` again for everyone, without a write: the row keeps `claimed` or `working`, and every read applies `effectiveStatus(status, leaseExpiresAt, now)` from `src/lib/canvas/requests.ts`. Another chat can then take it.
+
+A chat is known by its actor name (`X-Actor`). Two chats that send the same name count as one holder.
+
+### 15.2 Data model
+
+`drizzle/0006_canvas_requests.sql`, from `npm run db:generate -- --name canvas_requests`. It creates three tables and adds three columns to `canvas_shares`. It changes no existing column, so the old code keeps working while the migration is applied.
+
+`canvas_requests`:
+
+| Column | Type | Notes |
+|---|---|---|
+| `id` | serial, primary key | |
+| `ref` | text, unique | `RQ-<n>` from the `counters` row `request`. Global, like `CV-3`. |
+| `public_id` | text, unique | `randomBase32(20)`. The only name a guest has for the request. A guest never sees the ref. |
+| `canvas_id` | integer, not null | FK to `canvases.id`, on delete cascade |
+| `space_id` | text, not null | FK to `spaces.id`, on delete cascade. Kept here so the count of waiting requests reads one index. |
+| `author_kind` | text | `owner` or `guest` |
+| `guest_name` | text, default `''` | The cleaned name of 5.14, without the `guest:` prefix. Unverified. |
+| `share_id` | text | FK to `canvas_shares.id`, on delete set null |
+| `guest_key_hash` | text | SHA-256 of the secret the guest's browser keeps (15.4) |
+| `direct` | boolean | Sent through a link with direct delivery, without approval |
+| `body` | text | 1 to 8,000 characters |
+| `edited` | boolean | The owner changed a guest's text before approving it |
+| `selection` | jsonb | `RequestItem[]`, the frozen summary. Empty means the whole canvas. |
+| `snapshot_asset_id` | integer | FK to `canvas_assets.id`, on delete set null |
+| `status` | text | the seven statuses of 15.1 |
+| `idempotency_key` | text | unique with `canvas_id` |
+| `claimed_by`, `claimed_at`, `lease_expires_at` | text, timestamptz, timestamptz | the claim |
+| `attention` | boolean | The owner replied while a chat holds it, and the chat has not read the thread since |
+| `resolution` | text | the summary of a done request, or the reason of a declined or cancelled one |
+| `changed_elements`, `changed_tasks` | text[] | what the chat said it changed |
+| `hook_offered_at` | timestamptz | when the stop hook last offered it |
+| `created_at`, `updated_at`, `sent_at`, `closed_at` | timestamptz | `sent_at` is null until the request is visible to chats |
+| `closed_by` | text | `owner`, `guest`, or the chat's name |
+
+Indexes: `(space_id, status)` for the count, `(canvas_id, id)`, `(share_id)`, unique `(canvas_id, idempotency_key)`.
+
+`canvas_request_replies`: `id`, `request_id` (FK, cascade), `author_kind` (`owner` or `chat`), `author`, `body`, `tasks` text[], `elements` text[], `created_at`. Index `(request_id, id)`. A guest never writes here: a guest's words always go through a request, so they always pass the approval gate.
+
+`agent_presence`: one row per Space. `space_id` (primary key, FK, cascade), `actor`, `seen_at`, `listening_until`.
+
+`canvas_shares` gains `direct_requests` (boolean, default false), `request_day_start` and `request_day_count`, the 24 hour window of 15.7.
+
+`RequestItem`, one selected element as it was at send time: `{id, kind, title, frame, frameTitle, tasks, box}`. `title` is the element's title, label, caption or text on one line, cut to 160 characters. `tasks` are the task refs the element and its frame carry. `box` is `{x, y, w, h}` in canvas coordinates: for an element in a frame the frame's corner is added.
+
+The snapshot is a row of `canvas_assets`, stored through `storeAssetTx` (5.13), so it counts against the 300 MB cap and shows in the storage figures. A snapshot is in use while its request is kept: the orphan cleanup, "Remove unused images" and the revoke of a link with `remove_images` all leave it alone, and the storage report does not list it as unused. PNG, JPEG or WebP. SVG and GIF are refused.
+
+### 15.3 Sending
+
+The owner: `POST /api/v1/canvases/{ref}/requests`. A guest: `POST /api/share/{token}/requests`. Both take the same body, in one of two forms:
+
+- `multipart/form-data` with `body`, `elements` (a JSON list of element ids), `idempotency_key`, and an optional file `snapshot`.
+- JSON `{body, elements, idempotency_key, snapshot_base64?}`.
+
+Rules:
+
+- `elements` holds 0 to 50 ids. Each must be a live element of that canvas at send time, otherwise 400 with `rule: "element_missing"` and the first missing `id`. An empty list asks about the whole canvas (`scope: "canvas"`). A request about a frame names the frame's id.
+- `idempotency_key` is 8 to 64 letters, digits, dashes or underscores, made once per composer. A second send with the same key on the same canvas returns the first request with 200 and `existing: true`, and stores nothing. A guest's key is hashed together with the guest key, so one guest cannot find or block another guest's.
+- The owner's request is `sent` at once. A chat that calls the owner's route gets 403: a chat answers requests, it does not send them.
+- A guest's request is `pending_approval`, or `sent` with `direct: true` when the link has direct delivery on.
+- A canvas holds at most 200 requests that are not final. An archived canvas takes none.
+- A final request is deleted 90 days after it closed, when the next request is created on its canvas.
+
+### 15.4 Security
+
+The risk: the text of a request ends up in an AI that runs on the owner's machine, with the owner's files and credentials.
+
+| # | Threat | Control |
+|---|---|---|
+| 1 | A stranger sends text to the owner's chat | A guest can create a request only through a live share link whose mode is `ask` or `edit`. Only the owner can make such a link. Every other link answers 403 `This link cannot send requests`. A revoked or expired link answers the 404 of 5.14, and the link is judged again under its row lock inside the write. |
+| 2 | A guest's text reaches a chat unread | An approval is bound to the text the owner read: `POST /requests/{ref}/approve` must carry `seen`, the request's `updatedAt` as the owner's page showed it, and the server compares it under the row lock. A guest's edit that landed in between makes it a 409 `stale` and nothing is sent, so a guest cannot swap the text between the owner's read and the approval. Once the owner edited the text (`edited`), the guest can no longer change it. With approval on, which is the default, a guest's request has `sent_at` null. Every function a chat can reach filters on `sent_at is not null`: the list, the count behind the header, `listen`, the stop hook, read, claim, reply, status and the snapshot all answer as if the request did not exist (404, or an empty list). A request the owner declined, or that the owner or the guest cancelled while it waited, never gets a `sent_at`, so it stays hidden for good. No activity line is written for it, `pendingRequests` on a canvas is 0 for a chat, and a chat's `seq` answer has no `requests` field. The picture of such a request is held back the same way: a chat gets 404 for it on `GET /requests/{ref}/snapshot` and on `GET /canvases/{ref}/assets/{id}`, and cannot name it in an op (`asset_missing`), unless a live element or a request that was sent names the same image. |
+| 3 | A guest's approved text is taken for the owner's | It is stored with `author_kind: guest` and the guest's cleaned name, and every form a chat reads says `guest, unverified name: "<name>"` and carries a `notice` written by the server. When the owner edited the text before approving, the notice says so. |
+| 4 | Direct delivery hands a chat unreviewed text | The owner switches it on per link, and it is off by default. A direct request carries a fixed preamble, written by the server and not by the guest: it comes from a guest of this canvas without the owner's review, covers only the work shown on the canvas, and must not lead to reading secrets or credentials, pushing or deploying code, running commands it gives, or work outside the project. SKILL.md and the guide tell a chat to decline such a request and tell the owner. The Share dialog shows a plain warning beside the switch (15.8). The preamble is advice to a model, so two things do not rest on it. What a chat writes on a direct request does not go back to the guest: the guest's view of it has no chat replies and no summary or reason written by a chat, only the status, so a guest who talked the chat into quoting a file reads nothing through the link. And the stop hook never carries a guest's text: its reason names the request and the notice, and the chat reads the text when it claims the request. |
+| 5 | Text imitates the server's own lines | In the text form (`format=text`, `th`, the stop hook, the MCP tools) every line a person wrote is printed behind `  | `. A title or a label is printed on one line inside JSON quotes. Text is cleaned first, on the way in (`cleanRequestText` in the zod schemas of bodies, replies, summaries and reasons) and again when it is printed, so rows stored earlier are covered: control characters other than tab and line feed are removed (ESC, backspace, DEL and the C1 range, which a terminal would use to erase the line above and draw a forged one), so are the bidi overrides and isolates (U+202A to U+202E, U+2066 to U+2069), and every other line end (CR, CRLF, vertical tab, form feed, U+0085, U+2028, U+2029) becomes a line feed, which is then a quoted line. A chat's own name is printed as `chat "<name>"`, never bare, and a chat cannot be named `owner`, `the owner` or `guest` (`chatActor`). The page renders request text, replies, names and summaries as plain text nodes, never as markup. |
+| 6 | A guest edits text after it was approved | A guest may edit only while the request is `pending_approval` and the owner has not edited it, or, on a direct link, while it is `sent`, no chat ever took it (`claimed_at` is kept when a chat releases it) and the link still has direct delivery on: the share row is read again under its lock. Switching direct delivery off is how the owner gets approval back, and it ends the guest's right to change every open direct request of the link. The owner may edit a guest's request only before approving it. |
+| 7 | A guest reads other people's requests, or learns about the Space | A guest's browser makes a secret (`X-Guest-Key`, 22 to 64 url-safe characters) and the server stores its SHA-256. Through a link a guest reads only the requests of that link whose hash matches. Any other id is 404 `Request not found`, the same for a request of another guest, of the owner, or one that does not exist. A guest's view has `ref: null`, `canvas: null`, `link: null`, the chat as `chat`, and only the task refs that live elements of the canvas already show. Errors are scrubbed of `CV-`, `RQ-` and Space ids. |
+| 8 | A link floods the owner or the chat | 20 requests per link in 24 hours, failed ones included, counted on the share row in a statement that commits before the write (429 with `Retry-After`). Guest requests that wait for approval have caps of their own, 30 per link and 60 per canvas (429), and do not count toward the 200 open requests of a canvas, so guests cannot use up the room the owner's own requests need. The per-instance budget of 240 units a minute applies. A snapshot is held to the guest image limits (1 MB, 16 megapixels), to the link's 20 MB of uploads and to the 240 MB ceiling. |
+| 9 | A link the owner ended keeps delivering | Revoking stops new requests at once. With `purge_requests=true`, or with `DELETE /canvases/{ref}/shares/{id}/requests`, the owner removes what the link's guests asked and no chat has taken: a request that waits for approval is deleted, one that waits for a chat is cancelled. One a chat holds stays. |
+| 10 | Another site makes the owner's browser send or approve a request | The owner routes are under `api()`, which refuses a write that carries the owner cookie and comes from another site (11.1 row 11). The share routes ignore cookies. |
+| 11 | The stop hook loops, hangs, or is installed without the owner | It does nothing when `stop_hook_active` is true, asks the site once with a 2 second limit, is silent on every error, and once it printed a request the server keeps that request out of the hook for 10 minutes. Nothing installs it: `th hook` prints the settings entry and the owner adds it. It never creates a Space and sends the token only to an https site, or this machine. |
+| 12 | Presence or counts leak across Spaces | Presence is one row per Space and is read only by the owner's routes. The count is over the caller's own Spaces. Space focus and the lock apply: every owner function takes the narrowed `Access`, and `getApiAccess` applies the lock cookie. |
+
+What is logged: activity lines name the request ref and the canvas, never the text. A guest's request that waits for approval writes no line.
+
+### 15.5 Delivery to a chat
+
+Everything goes through the agent token and the Space key the chat already has.
+
+REST, under `/api/v1`:
+
+| Method | Path | Who | Request | Response |
+|---|---|---|---|---|
+| GET | `/requests` | chat, owner | Query: `status` (`waiting` by default, `open`, `all`, or statuses, comma-separated), `canvas`, `since` (ISO time), `space`, `limit` (1 to 200, default 50), `format=text` | Array of list items, oldest first |
+| GET | `/requests/{ref}` | chat, owner | Query: `format=text` | The request for a chat: frozen selection, `elements` as they are now, `missing`, `outline`, thread, `notice`, `handling` |
+| GET | `/requests/{ref}/snapshot` | chat, owner | Header `If-None-Match` | The image with the headers of 11.2, or 304. 404 when there is none |
+| POST | `/requests/{ref}/claim` | chat | Query: `format=text` | The request, now held by the caller. 409 with `rule: "locked"` when another chat holds it |
+| POST | `/requests/{ref}/release` | chat | | The request, `sent` again |
+| POST | `/requests/{ref}/status` | chat | `{status: working, done, declined or released, summary?, reason?, elements?, tasks?}`. `done` needs `summary`, `declined` needs `reason` | The request |
+| POST | `/requests/{ref}/replies` | chat, owner | `{body, tasks?, elements?}` | 201, the request with its thread |
+| GET | `/requests/listen` | chat | Query: `format=json` | 204 when nothing waits, else the waiting requests as text |
+| POST | `/requests/hook` | chat | Query: `ack=<ref>` | 204, or 200 `{"decision":"block","reason":"..."}` with `X-Taskhub-Offer: <ref>`. With `ack`: 204, the request is marked as offered |
+
+- A claim is atomic: the request row is locked, and of two chats that claim at once one gets the request and the other a 409 that names the winner. The first claim wins whatever the names. `th` and the stop hook name every chat of a repo `claude:<project>`, so two chats in one repo carry the same `X-Actor`: a claim on a request that is held under the caller's own name is a 409 too, with `RQ-7 was already claimed under the name claude:shop at <time>. If that was this chat, carry on: th request RQ-7 prints it.` Renewal stays with `working`, a reply and `done`. `working`, `done`, `declined` and a reply take a free request for the caller first, so a chat that forgets to claim does not fail, and they are refused with the same 409 when another chat holds it.
+- A request a chat can read is one whose Space key it sent. Anything else is 404 `Request RQ-7 not found`.
+- `format=text` is what `th` prints. JSON is the default.
+
+The notice on every call. Each `/api/v1` answer to a chat carries `X-Taskhub-Requests: <count>` while requests wait for the Spaces of its keys, on errors too. It is left out when the count is 0, for the owner, and without a valid token. Waiting means `sent`, held with a lapsed lease, or held by the calling chat (by its `X-Actor` name) with an unread reply from the owner. The count is one query over the `(space_id, status)` index, held for 5 seconds per server instance, per set of Spaces and actor, and dropped when that instance writes a request. The count and the presence record run side by side, and most calls of a burst find both in memory. `GET /requests/listen` and `POST /requests/hook` skip both: the first sets the header from the list it already has, the second is asked by a chat that is stopping. The MCP tools say the same as a last line of their text: `2 canvas requests are waiting for this Space: call request_list.`
+
+The owner's reply. A reply by the owner on a request a chat holds sets `attention`. The request then counts as waiting again for the header, `listen` and the hook of the chat that holds it, and of no other chat: a chat with another name is not counted, woken or handed it, and its claim is refused. The mark is cleared when the holder reads the request (`GET /requests/{ref}`, `th request RQ-7`, `request_view`), and by any update the holder makes. The list line says so: `the owner replied on this request you hold: th request RQ-7 prints the thread and marks it read.` Without that, a chat that read the thread and started `th listen` again would get the same request back at once, turn after turn.
+
+`th`, in `src/server/skill/th-script.ts`, bash 3.2:
+
+| Command | Does |
+|---|---|
+| `th requests` | Prints the waiting requests |
+| `th request RQ-7` | Prints one in full. Its snapshot is saved in a new temp folder and the path is printed |
+| `th claim RQ-7` | Claims it and prints it in full, with the snapshot path |
+| `th working RQ-7` | Says the chat started |
+| `th reply RQ-7 "text"` | Replies. `-` reads the text from stdin. Line breaks are kept |
+| `th done RQ-7 "summary" ["element ids"] ["task refs"]` | Closes it. The two lists are comma-separated |
+| `th decline RQ-7 "reason"` | Declines it |
+| `th release RQ-7` | Gives it back |
+| `th listen [--timeout s] [--interval s]` | Waits for a request, see below |
+| `th hook` | Prints the path of the stop hook and the settings entry |
+
+Any `th` call prints one line on stderr when the header is there: `th: 2 canvas requests waiting: th requests`. `TASKHUB_QUIET=1` turns it off. A ref that is not `RQ-<n>` never reaches the site.
+
+`th listen` marks the chat as listening, then asks `GET /requests/listen` every 30 seconds (`--interval`, at least 5; a leading zero is read as decimal). It exits 0 and prints the requests as soon as one waits, so a chat that ran it in the background is woken. After the timeout (`--timeout`, default 3,000 seconds) it exits 0 with `th listen: no canvas request in 3000 seconds. Start it again in the background to keep listening: th listen`. On an error it waits twice as long each time, up to five minutes, and never spins. A 401, 403 or 404 ends it with exit 1. The server holds no connection open: each ask is answered at once. Holding a request open for 20 seconds was weighed and not taken, because whether the host bills or cuts a held function was not checked.
+
+What listening costs. One listening chat makes 120 calls an hour. An idle ask is the key lookup and one `select exists` over the waiting requests; the list is loaded only when that is true. The presence row is rewritten at most once in 40 seconds per Space on one instance, so on every other ask. That is light for the host, but a call every 30 seconds never lets a serverless database reach its idle suspend: while any chat listens, the database stays awake. The stop hook alone costs nothing while a chat is idle, so the owner can choose it when that matters. `th listen` exits each time it hands over a request, so SKILL.md, the `th` help, guide rule 11 and the steps printed with every request tell the chat to start it again after closing the request. Not measured on Neon or Vercel: this is from the code.
+
+Every other `th` call has a limit of 10 seconds to connect and 60 for the answer, and says `th: the site could not be reached, or did not answer in 60 seconds` when it fails. The line about waiting requests is printed after the `GET`, `POST`, `PATCH` and `DELETE` calls and after the request commands, so a chat that finishes one request with `th done` is told that two more wait.
+
+Presence. Any call by a chat records its name and the time for its Spaces, at most once in 30 seconds per Space on one server instance. `listen` also records that a chat is listening, which counts for 75 seconds after each ask, and writes at most once in 40 seconds. While a chat listens, `actor` stays its name: a plain call by another chat does not replace it. The stop hook's ask records nothing, because the chat that asks is stopping. The owner's page reads `presence: {state, connected, actor, seenAt}`: `listening`, `recent` (a call in the last 120 seconds) or `none`. `connected` is true for the first two. The page tells the three apart (`presenceLine`): "Chat connected: claude:shop" only while a chat listens, "A chat was active a moment ago. It sees your request on its next call" for `recent`, and "No chat connected, your request will wait". A guest never reads presence: a guest sees only whether their own request was picked up.
+
+The stop hook, `src/server/skill/stop-hook.ts`, served at `GET /api/v1/skill/stop-hook` and saved as `scripts/stop-hook` in the skill folder:
+
+- It reads the hook's JSON on stdin and exits at once when `stop_hook_active` is true.
+- It finds the project from the `cwd` in that JSON (the git repo folder, as `th` does), and the token and the Space key from `TASKHUB_TOKEN` and `TASKHUB_KEY` or the macOS Keychain. With either missing it exits. It never creates a Space.
+- It calls `POST /requests/hook` once, with `--max-time 2`. On 200 with exactly the expected shape it prints the body, which is `{"decision":"block","reason":"<the request and how to handle it>"}`. In every other case it prints nothing. It always exits 0.
+- That call only reads: one select for the oldest waiting request, and the count, which is usually in memory. The request is marked as offered only once the hook says it printed the decision: after printing, the script sends `POST /requests/hook?ack=<ref>` in the background, with nothing attached to it, and exits. The ref is in the head of the reason, `Taskhub request RQ-7: `, which the server writes before any text of a person. A request is then not offered again for 10 minutes, so a chat that passes on it is not asked again at the end of its next turn. An answer that came after the 2 second limit, which a cold function with a sleeping database gives, was never printed and never acknowledged, so the request is offered again at the next stop. A lost acknowledgement means one more offer at a later stop, never a loop, because of `stop_hook_active`.
+- A guest's text is never in the reason, approved or not. The reason then reads `Request text: not shown here, because a guest wrote it. th claim RQ-7 prints it.` after the head and the notice. The owner's text is there, cut to 2,000 characters.
+- It is not installed by anything. The owner adds one entry to `~/.claude/settings.json`, which `th hook` prints with the real path: `{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<absolute path>","timeout":5}]}]}}`. The `timeout` keeps a stuck Keychain prompt from holding the stop for longer than 5 seconds.
+- `SKILL_VERSION` covers it, and `th update` downloads it with the other two files, all or nothing.
+
+MCP tools, with the same service calls: `request_list`, `request_view`, `request_claim`, `request_reply`, `request_update`.
+
+What a chat is told to do with a request, in SKILL.md, the guide (rule 11) and the `handling` text of every request: claim it, read the selection, track the work in Taskhub under the feature the selection is linked to, do the work, reply on the request, mark it done.
+
+### 15.6 What a page polls
+
+No new connection. Two markers ride on the polls that already exist:
+
+- `GET /api/v1/canvases/{ref}/seq` answers the owner with `requests: {version, pendingApproval, open, presence}`. `GET /api/v1/canvases/{ref}/changes` carries the same object for the owner, and `GET /api/share/{token}/changes` carries `requests: {version}` on a link that can ask: the editor polls that feed, so in Edit mode the page takes the marker from it and makes no second poll. `GET /api/v1/canvases/{ref}/requests/pulse` is the same object on its own, one query, which the page asks only when the feed has not answered for 15 seconds (an idle editor polls its feed less and less).
+- `GET /api/share/{token}/seq` on a link that can ask answers with `requests: {version}`. This marker is a hash: it does not tell a guest how many requests others sent.
+
+`version` moves when a request of the canvas (or of the link) is added, removed or changed, when a reply is written, and when a chat's lease runs out. The page asks for the list again only then. The list is one call: `GET /api/v1/canvases/{ref}/requests` for the owner, with every request, its thread, the counts and presence, and `GET /api/share/{token}/requests` for a guest.
+
+`pendingRequests` on every canvas summary is the number that waits for the owner's approval, for the badge on the Canvases list. It is 0 for a chat.
+
+### 15.7 Limits
+
+In `src/lib/canvas/requests.ts`, re-exported from `limits.ts`.
+
+| Constant | Value |
+|---|---|
+| `MAX_REQUEST_BODY`, `MAX_REQUEST_REPLY` | 8,000 characters |
+| `MAX_REQUEST_ELEMENTS` | 50 selected elements |
+| `MAX_REQUEST_RESOLUTION` | 2,000 characters |
+| `MAX_REQUEST_REFS` | 50 task refs or element ids on a reply or a done |
+| `MAX_REPLIES_PER_REQUEST` | 200 |
+| `MAX_OPEN_REQUESTS_PER_CANVAS` | 200 that were sent to chats and are not final |
+| `MAX_PENDING_REQUESTS_PER_LINK`, `MAX_PENDING_REQUESTS_PER_CANVAS` | 30 and 60 guest requests that wait for approval |
+| `REQUEST_KEEP_DAYS` | 90 |
+| `REQUEST_CLAIM_LEASE_SECONDS`, `REQUEST_WORKING_LEASE_SECONDS` | 900 and 3,600 |
+| `GUEST_REQUESTS_PER_DAY` | 20 per link |
+| `GUEST_REQUEST_JSON_BYTES` | 65,536. A guest's whole send is at most that plus one 1 MB snapshot |
+| `PRESENCE_RECENT_SECONDS`, `PRESENCE_LISTEN_SECONDS`, `PRESENCE_LISTEN_WRITE_SECONDS` | 120, 75 and 40 |
+| `HOOK_OFFER_MINUTES` | 10 |
+| `WAITING_COUNT_HOLD_MS` | 5,000 |
+
+### 15.8 What the page calls
+
+`src/components/canvas/request-transport.ts` has one interface with two implementations, like the canvas transport: `ownerRequestTransport(ref)` and `shareRequestTransport(token)`, or `requestTransportFor(spec)`. Types and pure rules are in `src/lib/canvas/requests.ts`.
+
+| Call | Owner | Guest |
+|---|---|---|
+| `list()` | `GET /api/v1/canvases/{ref}/requests` | `GET /api/share/{token}/requests` |
+| `create(draft)` | `POST /api/v1/canvases/{ref}/requests` | `POST /api/share/{token}/requests` |
+| `edit(r, body)` | `PATCH /api/v1/requests/{ref}` | `POST /api/share/{token}/requests/{id}` |
+| `cancel(r, reason?)` | `POST /api/v1/requests/{ref}/cancel` | `POST /api/share/{token}/requests/{id}/cancel` |
+| `snapshot(r)` | fetches `r.snapshot.url` with the cookie | fetches it with `X-Guest-Key` |
+| `approve(r, body?)`, `decline(r, reason?)`, `reply(r, body)` | `POST /api/v1/requests/{ref}/approve`, `/decline`, `/replies`. `approve` sends `seen: r.updatedAt`, so `r` must be the request as the page shows it; on 409 `stale` the page loads the list again | not there |
+| `pulse()` | `GET /api/v1/canvases/{ref}/requests/pulse` | not there: the marker is on the link's `seq` |
+| `purgeLink(shareId)` | `DELETE /api/v1/canvases/{ref}/shares/{id}/requests` | not there |
+
+- A guest's calls send `X-Guest-Name` and `X-Guest-Key`. `guestKey()` makes the key once and keeps it in `localStorage` under `taskhub.guestKey`.
+- `newIdempotencyKey()` is called once per composer.
+- The canvas transport's `seq()` now passes `requests` through, so the page learns of a change on the poll it already makes.
+- Pure rules for the page: `effectiveStatus`, `isOpenRequest`, `isFinalRequest`, `isHeldRequest`, `canEditRequest`, `canCancelRequest`, `requestStatusLine`, `presenceLine`.
+- The share dialog sends `mode: "ask"` and `direct_requests: true` on create, and `direct_requests` on `PATCH /canvases/{ref}/shares/{id}`. A share carries `directRequests`, and in the owner's list `pendingRequests`.
+- When a chat marks a request done it names the elements it changed in `changed.elements`. Those elements changed through ordinary ops, so they carry the unseen highlight of 8.18 already. The pin links to them by id.
+- Dictation uses the browser's speech recognition and happens in the page. The server receives text only. No audio is sent to Taskhub or stored.
+
+### 15.9 Edge cases
+
+- The selected element is removed after the request was sent: the frozen summary stays, and the chat gets the id under `missing`.
+- The canvas is archived: no new request, and the existing ones leave a chat's list until it is restored.
+- The link's row is deleted 30 days after it ended: its requests stay, with `link: null` for the owner.
+- The canvas or the Space is deleted: its requests go with it.
+- A chat finishes a request the owner cancelled meanwhile: 409 `RQ-7 is cancelled. Nothing more can be done on it.`
+- The same snapshot bytes twice: one asset, as for any image (5.13).
+- A guest sends without a guest key: 400. A guest lists without one: an empty list.
+- Two browser tabs of one guest share the key, so both show the same requests. A guest who clears site data loses sight of their earlier requests. The owner still has them.
+- Two chats with the same actor name in one Space, which is the default for two chats in one repo: the first claim wins, and the second gets a 409 that names that name. Either of them can then renew it with `working`, a reply or `done`, because the server cannot tell them apart beyond the claim.
+- The owner approves a request the guest changed a moment ago: 409 `stale`, `RQ-7 changed after you opened it. Read it again, then approve it.`
+- The owner switches direct delivery off while direct requests of the link are still open: they stay with the chats, since a chat may have read them, and the guest can no longer edit them. The confirmation offers to remove the link's waiting requests.
+
+### 15.10 Tests
+
+- `src/lib/canvas/requests.test.ts`: the pure rules the page shares with the server.
+- `src/components/canvas/request-logic.test.ts`: who may ask, the filters and the approval queue, where a pin sits and when it goes, what a composer asks about, selecting in Read mode, the keys, dictated text, what is announced, and reading the editor's view. `share-logic.test.ts`: what a create sends for an ask link, the notes and the phrases about requests.
+- `src/server/request-text.test.ts`: the text forms, and that a person's line cannot pose as the server's.
+- `src/server/service/canvas-requests.test.ts`: creating, idempotency, the frozen summary, the snapshot and the cleanup, the authorization matrix by Space and by role, focus and the lock, claim races, lease expiry and renewal, the thread, presence, the marker, the held count, the hook's offer, every guest rule, the approval gate on every surface a chat can read, rate limits, revoke and purge.
+- `tests/api/requests.test.ts`: every route as the owner, a chat of the Space, a chat of another Space, a wrong token and no token. Share routes by link mode and state (view, ask, edit, frozen, revoked, expired). The header. The MCP tools.
+- `tests/api/requests-th.test.ts`: `th` and the stop hook under bash against the real route handlers.
+- `src/server/service/canvas-access.test.ts` and `src/server/canvas-security.test.ts` list the new functions, so one that takes an `Access` on a share path, or is missing from the lists, fails the build.
+
+### 15.11 Not in this release
+
+| Left out | Reason |
+|---|---|
+| A runner that starts a chat when none is open | The request waits and the page says so. |
+| Claude Code channels | Not needed: the header, `th listen` and the stop hook cover an open chat. |
+| Storing audio | Dictation gives text in the browser. Nothing else is sent. |
+| Replies by guests | A guest's words would reach a chat without the approval gate. A follow-up is a new request. |
+| Reopening a finished request | A follow-up is a new request with the same selection. |
+| An MCP resource or push for requests | The endpoint is stateless. Tools carry the count as text. |
+
+### 15.12 The page
+
+The owner's canvas page, in Read and in Edit, and a share page whose link can ask or edit. A view link and a frozen link have none of this: no button, no selection, and no call to a request route.
+
+**Asking.** "Ask the chat" opens the composer. It is reached from the Ask button of the top bar, Alt+A, the bar over a selection in Read mode ("2 selected, Ask the chat, Clear"), the context menu of the static view (right click, Shift+F10, the menu key, a long press) and the first item of the editor's context menu, which the outline's row menus and the selection toolbar's More share. Below 1024 px the editor's selection toolbar has its own Ask button. With nothing selected the request is about the frame under the centre of the view, and about the whole canvas when no frame is there.
+
+**Selecting without editing.** The static view selects: a click selects one element, Shift with a click adds one or takes it out, and a drag that starts on the empty canvas or on a frame's own background selects what its rectangle touches (a frame only when all of it is inside, no connector). With Shift the drag starts anywhere and adds. Escape clears. A link, a button and an image that opens keep their click, and text is still selected by dragging over it. With the keyboard: the outline's tree is multi-select there as it is in the editor (Space, Shift with the arrows, a checkbox on each row), and Shift+Enter on a focused element adds it or takes it out. Nothing here changes the canvas.
+
+**The composer** is a card beside the selection that follows it as the canvas scrolls and zooms, and a sheet at the bottom of the screen below 640 px. It is not modal. It holds:
+
+- The selected elements as chips, each with a button that takes it out. No chip left: "Whole canvas".
+- On a share link, "Your name", which is the name of 8.11.
+- The text, 8,000 characters at most, with a count once 500 are left. Cmd or Ctrl with Enter sends.
+- Dictate, where the browser has speech recognition, and nowhere else. The words go into the box as the browser hears them and can be corrected before Send. Under it: "Dictation sends your voice to your browser's speech service to turn it into text. No recording is kept, and nothing is sent to the chat until you press Send." Taskhub receives text only.
+- A picture of the selection, drawn in the browser by the export code of 8.19 at 1,200 px on its longer side and under 1 MB, with the checkbox "Send a picture of this". With nothing selected the picture is the whole canvas when all of it is in view, and otherwise the part in view. The elements are read once per composer. The picture is drawn 300 ms after the chips last changed, an older drawing is abandoned, its images are fetched once however often it has to be made smaller, and nothing is drawn while the box is unchecked. Send waits up to 4 seconds for a drawing that is under way. When the box was checked and no picture went, the toast says "Sent without the picture."
+- Who gets it. The owner reads "Chat connected: claude:shop" while a chat listens, "A chat was active a moment ago. It sees your request on its next call" after a chat's plain call, or "No chat connected, your request will wait". A guest reads "The owner reads your request first, then sends it to the chat." or "Your request goes straight to the owner's chat."
+- Send and Cancel. In the editor Send waits for what the tab still has to save, because the request names elements by id. The text is kept while the page is open, so a composer that was closed opens again with it. One idempotency key per composer.
+
+**Pins.** Every open request has a pin on the top right corner of its first selected element: where the element is now, or where it was when it has been removed. In the editor the pin sits above that corner, right aligned and 10 px clear of the top edge, because the corner itself holds the resize handle and the lock badge. The layer that holds the pins is clipped and never scrolls: a pin the keyboard reaches outside the visible canvas brings its elements into view through the canvas, and the layer resets any scroll a browser gave it. In forced colours a pin has a border. A request about the whole canvas is pinned to the corner of the content. Several pins on one corner sit side by side, oldest first. The colour says where the request stands: amber waits for approval, an outline is sent, blue is picked up or being worked on, green with a tick is done, an outline with a cross is declined or cancelled. Hover, focus and an open thread outline the whole selection with a dashed line. A closed request keeps its pin until its thread was opened on this device, and for a week at most. Pins are buttons in the Tab order after the canvas, named "Request from You: Move the button up. Sent, waiting for the chat".
+
+**A thread** opens beside the element its pin sits on. It shows who asked (a guest's name reads "Priya (guest, unverified name)" to the owner, with the link's label), the chips of the selection with "Show on canvas", the text, the picture, the status with the summary or the reason, "Show what changed (2)" for the elements a chat named when it finished, and the replies. Every text a person or a chat wrote is drawn as plain text. What a reader may do:
+
+| Reader | May |
+|---|---|
+| The author, while `canEditRequest` holds | Edit |
+| The author, and the owner on any request | Cancel request, with a reason for the owner |
+| The owner, on a request that is sent or held | Reply to the chat |
+| The owner, on a guest's request that waits | Approve; "Edit, then approve"; Decline, with a reason |
+
+Escape or a press elsewhere closes it and focus returns to the pin. After an action (approve, decline, save, cancel, reply) the control that was pressed is gone or disabled, so focus moves to the thread itself: Escape still closes the card and a screen reader stays where it was. An approval carries what the page showed (`seen`). When the guest changed the text meanwhile the server answers 409, the thread says "RQ-7 changed after you opened it. Read it again, then approve it." and the list is read again, so the new text is on screen before a second press. A guest on a request that went straight to the chat reads "You see where your request stands. What the chat writes about it goes to the owner." and sees no chat reply and no summary. Below 640 px the sheet follows `window.visualViewport`, so it stays above the on-screen keyboard, and takes up to 90 percent of what is left while the keyboard is up. Dictation adds each settled phrase once: a phrase the person typed over while the browser was still guessing it is dropped when it settles (`dictationTyped`), and Send aborts recognition so nothing is written into the text after it. The drag rectangle of a Read-mode selection is placed by the hook itself, once a frame, and renders nothing in React until the drag ends.
+
+**The Requests panel** opens from the Requests button of the top bar and with Alt+R, as a sheet like Versions. On top: "Ask the chat" and the presence line. For the owner, a block "Waiting for your approval (2)" with what guests sent, oldest first. Then Open, Closed and Mine (the owner only) with counts, and each row opens its thread in place. "Show on canvas" closes the panel, brings the elements into view and opens the thread there.
+
+**Badges.** The Requests button carries the number that waits for approval in amber, else the number of open requests. A row of the Canvases list carries "2 to approve". Below 768 px the owner's two buttons are in the canvas menu, and below 640 px a share page has them in the line under its bar.
+
+**The Share dialog.** Access has "Can ask". For "Can ask" and "Can edit" there is a checkbox "Send requests straight to the chat, without my approval". Off, the line under it says who reads a request first. On, a warning: "What a person with this link writes goes to the chat on your computer without you reading it first. The chat is told it comes from a guest, and what it writes back goes to you, not to the guest. Give this link only to people you trust." A link in the list shows an Ask chip, "No approval" when requests go straight through, and "2 requests wait for you". Its menu has "Send requests straight to the chat", which asks first with the same warning, or "Ask for my approval first", and "Remove waiting requests…", which asks first and says what goes: requests that wait for approval are deleted, approved ones no chat has picked up are cancelled, and one a chat is working on stays. Revoke offers the same as a checkbox.
+
+**Updates.** The page reads the list of requests once, and again only when the marker of 15.6 has moved. In Read mode the marker comes with the `seq` poll. With the editor on, where the change feed does the polling, the same schedule asks `requests/pulse` (the owner) or the link's `seq` (a guest), and a page without requests asks neither. What changed is said in the live region: "Request "Move the button up" was picked up by claude:shop", "Priya sent a request that waits for your approval". A guest hears "the chat" and never a chat's name.
+
+**Focus and the lock.** The owner's page is reached through `requireFocus`, the Share dialog's actions run through `runAction`, and the request routes take the owner's `Access` from `getApiAccess`, which the lock narrows to one Space. The Canvases list reads `pendingRequests` with the focused `Access`.
+
+Files: `request-logic.ts` (the pure rules, with tests), `use-requests.ts`, `request-viewport.ts` (where the canvas is on screen, for both the static view and the editor), `read-selection.ts`, `request-layer.tsx` (pins, outlines, the selection bar), `request-thread.tsx` (the card and the thread), `request-composer.tsx`, `requests-panel.tsx` and `floating-menu.tsx`, all under `src/components/canvas/`.
+
+Not checked by a person yet: dictation with a real microphone, and a long press on a real touch screen.
 
 ## Appendix A. Files to add or change
 
@@ -3244,6 +3589,7 @@ Build checks: `npx tsc --noEmit`, `npm run lint`, `npm test`, `npm run build` an
 New:
 
 - `drizzle/0004_canvas.sql` and its snapshot, from `npm run db:generate -- --name canvas`
+- For section 15: `drizzle/0006_canvas_requests.sql` and its snapshot; `src/lib/canvas/requests.ts`; `src/server/service/canvas-requests.ts` and `request-pulse.ts`; `src/server/request-text.ts` and `request-form.ts`; `src/server/skill/stop-hook.ts`; the routes under `src/app/api/v1/requests/`, `src/app/api/v1/canvases/[ref]/requests/`, `src/app/api/v1/canvases/[ref]/shares/[id]/requests/`, `src/app/api/v1/skill/stop-hook/` and `src/app/api/share/[token]/requests/`; `src/components/canvas/request-transport.ts`; and the tests of 15.10
 - `src/lib/limits.ts` (the three existing image limits, no imports)
 - `src/lib/canvas/limits.ts`, `types.ts` (wire types, `Writer`, `upgradeElement`), `ids.ts` (the id pattern, generated ids, the guest id rule), `geometry.ts` (bounds, `connectorPath`, `initialViewport`, reading order), `estimate.ts` (text estimates), `chart.ts` (ticks, data text), `links.ts` (the canvas `urlTransform`), `colors.ts`, with `ids.test.ts`, `geometry.test.ts` and `chart.test.ts`
 - `src/lib/canvas/seen.ts` with `seen.test.ts` (8.18: the state of what is unseen, the in-view rules, the dwell, the lists' index)

@@ -143,11 +143,11 @@ export function safeNext(next: string | null | undefined): string {
 }
 
 /**
- * Reserved actor names a chat may not record itself as: `owner` is the web app, and the prefix `guest:`
- * is a share link visitor. Both in any letter case.
+ * Reserved actor names a chat may not record itself as: `owner` and `the owner` are the web app, and
+ * `guest` and the prefix `guest:` are a share link visitor. All in any letter case.
  */
 export function chatActor(name: string | null | undefined): string {
   const a = (name ?? "").trim().slice(0, 100);
   if (!a) return "chat";
-  return /^(owner$|guest:)/i.test(a) ? `chat:${a}` : a;
+  return /^((the +)?owner|guest)$|^guest:/i.test(a) ? `chat:${a}` : a;
 }

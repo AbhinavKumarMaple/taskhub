@@ -18,6 +18,7 @@ import {
   uniqueIndex,
 } from "drizzle-orm/pg-core";
 import { ELEMENT_KINDS, SHARE_MODES, VERSION_REASONS, type ElementProps, type VersionData } from "../../lib/canvas/types";
+import { REPLY_AUTHOR_KINDS, REQUEST_AUTHOR_KINDS, REQUEST_STATUSES, type RequestItem } from "../../lib/canvas/requests";
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: "date" });
 const textArray = (name: string) =>
@@ -30,7 +31,7 @@ const textArray = (name: string) =>
 export const taskRefSeq = pgSequence("task_ref_seq", { startWith: 1, increment: 1 });
 
 /**
- * Named counters behind M-<n>, DOC-<n>, DEC-<n> and CV-<n> refs (rows: milestone, document, decision, canvas).
+ * Named counters behind M-<n>, DOC-<n>, DEC-<n>, CV-<n> and RQ-<n> refs (rows: milestone, document, decision, canvas, request).
  * The row `image_store` is only a lock that puts image uploads in one line.
  */
 export const counters = pgTable("counters", {
@@ -407,6 +408,11 @@ export const canvasShares = pgTable(
     uploadBytes: bigint("upload_bytes", { mode: "number" }).notNull().default(0),
     readWindowStart: ts("read_window_start"),
     readBytes: bigint("read_bytes", { mode: "number" }).notNull().default(0),
+    /** An `ask` or `edit` link: requests go to the chat without the owner's approval. Owner only. */
+    directRequests: boolean("direct_requests").notNull().default(false),
+    requestDayStart: ts("request_day_start"),
+    /** Requests sent through the link in the 24 hours from `request_day_start`, failed ones included. */
+    requestDayCount: integer("request_day_count").notNull().default(0),
   },
   (t) => [index("canvas_shares_canvas_idx").on(t.canvasId)],
 );
@@ -435,6 +441,98 @@ export const canvasAssets = pgTable(
   },
   (t) => [uniqueIndex("canvas_assets_space_sha_idx").on(t.spaceId, t.sha256)],
 );
+
+/**
+ * What a person asked the chat from a canvas, with the elements they selected (docs/canvas/SPEC.md 15).
+ * Ref RQ-<n>. A chat sees a row only once `sent_at` is set: a guest's request on an approval link
+ * has none until the owner approves it.
+ */
+export const canvasRequests = pgTable(
+  "canvas_requests",
+  {
+    id: serial("id").primaryKey(),
+    ref: text("ref").notNull().unique(),
+    /** What a guest names the request by. A guest never sees the ref. */
+    publicId: text("public_id").notNull().unique(),
+    canvasId: integer("canvas_id")
+      .notNull()
+      .references(() => canvases.id, { onDelete: "cascade" }),
+    /** The canvas's Space, kept here so the count of waiting requests reads one index. */
+    spaceId: text("space_id")
+      .notNull()
+      .references(() => spaces.id, { onDelete: "cascade" }),
+    authorKind: text("author_kind", { enum: REQUEST_AUTHOR_KINDS }).notNull(),
+    /** The cleaned name a guest gave. Unverified. "" for the owner. */
+    guestName: text("guest_name").notNull().default(""),
+    shareId: text("share_id").references(() => canvasShares.id, { onDelete: "set null" }),
+    /** SHA-256 of the secret the guest's browser keeps. Only a caller with that secret reads the request through the link. */
+    guestKeyHash: text("guest_key_hash"),
+    /** Sent without the owner's approval, through a link with direct delivery. */
+    direct: boolean("direct").notNull().default(false),
+    body: text("body").notNull(),
+    /** The owner changed a guest's text before approving it. */
+    edited: boolean("edited").notNull().default(false),
+    /** The selected elements as they were at send time. Empty means the whole canvas. */
+    selection: jsonb("selection").$type<RequestItem[]>().notNull().default([]),
+    snapshotAssetId: integer("snapshot_asset_id").references(() => canvasAssets.id, { onDelete: "set null" }),
+    status: text("status", { enum: REQUEST_STATUSES }).notNull(),
+    /** Unique per canvas, so a double submit makes one request. A guest's is hashed with their key. */
+    idempotencyKey: text("idempotency_key").notNull(),
+    claimedBy: text("claimed_by"),
+    claimedAt: ts("claimed_at"),
+    /** Past this time a claimed or working request reads as `sent` again. */
+    leaseExpiresAt: ts("lease_expires_at"),
+    /** The summary of a done request, or the reason of a declined or cancelled one. */
+    resolution: text("resolution").notNull().default(""),
+    changedElements: textArray("changed_elements"),
+    changedTasks: textArray("changed_tasks"),
+    /** The owner replied while a chat holds it: it counts as waiting again until that chat reads the thread. */
+    attention: boolean("attention").notNull().default(false),
+    /** When the stop hook last offered it to a chat. */
+    hookOfferedAt: ts("hook_offered_at"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+    /** When it first became visible to chats. Null while it waits for approval, and for one that never was approved. */
+    sentAt: ts("sent_at"),
+    closedAt: ts("closed_at"),
+    /** Who closed it: `owner`, the chat's name, or `guest` for an author who cancelled. */
+    closedBy: text("closed_by"),
+  },
+  (t) => [
+    index("canvas_requests_space_status_idx").on(t.spaceId, t.status),
+    index("canvas_requests_canvas_idx").on(t.canvasId, t.id),
+    index("canvas_requests_share_idx").on(t.shareId),
+    uniqueIndex("canvas_requests_idempotency_idx").on(t.canvasId, t.idempotencyKey),
+  ],
+);
+
+/** The thread under a request. Only the owner and chats write here: a guest's words always go through a request. */
+export const canvasRequestReplies = pgTable(
+  "canvas_request_replies",
+  {
+    id: serial("id").primaryKey(),
+    requestId: integer("request_id")
+      .notNull()
+      .references(() => canvasRequests.id, { onDelete: "cascade" }),
+    authorKind: text("author_kind", { enum: REPLY_AUTHOR_KINDS }).notNull(),
+    author: text("author").notNull(),
+    body: text("body").notNull(),
+    tasks: textArray("tasks"),
+    elements: textArray("elements"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("canvas_request_replies_request_idx").on(t.requestId, t.id)],
+);
+
+/** The last chat seen in a Space, and until when one is listening for requests. One row per Space. */
+export const agentPresence = pgTable("agent_presence", {
+  spaceId: text("space_id")
+    .primaryKey()
+    .references(() => spaces.id, { onDelete: "cascade" }),
+  actor: text("actor").notNull(),
+  seenAt: ts("seen_at").notNull().defaultNow(),
+  listeningUntil: ts("listening_until"),
+});
 
 export const ENTITY_TYPES = ["task", "milestone", "document", "decision", "space", "settings", "canvas"] as const;
 export const ACTIVITY_ACTIONS = [
@@ -496,3 +594,5 @@ export type CanvasElementRow = typeof canvasElements.$inferSelect;
 export type CanvasAssetRow = typeof canvasAssets.$inferSelect;
 export type CanvasVersionRow = typeof canvasVersions.$inferSelect;
 export type CanvasShareRow = typeof canvasShares.$inferSelect;
+export type CanvasRequestRow = typeof canvasRequests.$inferSelect;
+export type CanvasRequestReplyRow = typeof canvasRequestReplies.$inferSelect;

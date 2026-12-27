@@ -118,6 +118,27 @@ export const SHARE_LAST_USED_MINUTES = 5;
 /** What one request made with a share token costs against `SHARE_UNITS_PER_MINUTE`. */
 export const SHARE_UNIT_COST = { seq: 1, changes: 2, asset: 2, post: 4, snapshot: 20, page: 20 } as const;
 
+// ── Requests (section 15) ────────────────────────────────────────────────────
+export {
+  GUEST_REQUEST_JSON_BYTES,
+  GUEST_REQUESTS_PER_DAY,
+  HOOK_OFFER_MINUTES,
+  MAX_OPEN_REQUESTS_PER_CANVAS,
+  MAX_REPLIES_PER_REQUEST,
+  MAX_REQUEST_BODY,
+  MAX_REQUEST_ELEMENTS,
+  MAX_REQUEST_REFS,
+  MAX_REQUEST_REPLY,
+  MAX_REQUEST_RESOLUTION,
+  PRESENCE_LISTEN_SECONDS,
+  PRESENCE_RECENT_SECONDS,
+  REQUEST_CLAIM_LEASE_SECONDS,
+  REQUEST_EXCERPT_MAX,
+  REQUEST_KEEP_DAYS,
+  REQUEST_WORKING_LEASE_SECONDS,
+  WAITING_COUNT_HOLD_MS,
+} from "./requests";
+
 // ── Sizes (3.7) ──────────────────────────────────────────────────────────────
 type Size = { w: number; h: number };
 

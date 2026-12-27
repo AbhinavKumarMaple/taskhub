@@ -85,6 +85,7 @@ import {
   sliderWarning,
   type AssetInfo,
 } from "./canvas-outline";
+import { heldForApproval } from "./canvas-storage";
 import { takeVersionTx } from "./canvas-versions";
 import { assertNotArchived, canvasRead, canvasTx, cleanupAfterWrite, loadCanvas } from "./canvases";
 import { isOwner, logActivity } from "./context";
@@ -790,6 +791,8 @@ export class Batch {
     await this.assetInfo(named);
     for (const id of named) {
       if (!this.assets.get(id) || !(await this.guestMayName(id))) throw bad(`asset ${id} not found`, "asset_missing");
+      // A chat cannot put the picture of a guest's unapproved request on a canvas, where it could then read it.
+      if (this.writer.role === "chat" && (await heldForApproval(this.tx, this.canvas.spaceId, id))) throw bad(`asset ${id} not found`, "asset_missing");
     }
   }
 

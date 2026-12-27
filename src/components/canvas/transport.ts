@@ -35,9 +35,24 @@ export type TransportChanges = {
   canvas: { title: string; description: string; archived: boolean };
   elements: CanvasElement[];
   removed: RemovedElement[];
+  /** The marker of the requests, as on `seq`: the editor's feed carries it, so the page needs no second poll. */
+  requests?: RequestsMarker;
 };
 
-export type TransportSeq = { seq: number; archived: boolean; share?: ShareState };
+/**
+ * `requests` rides on the same poll (docs/canvas/SPEC.md 15.6): for the owner the marker, the counts
+ * and whether a chat is connected; on a share link that can ask, the marker alone. Ask for the list of
+ * requests again when `version` moves.
+ */
+export type TransportSeq = { seq: number; archived: boolean; share?: ShareState; requests?: RequestsMarker };
+
+/** Times are ISO strings, as JSON delivers them. */
+export type RequestsMarker = {
+  version: string;
+  pendingApproval?: number;
+  open?: number;
+  presence?: { state: "listening" | "recent" | "none"; connected: boolean; actor: string | null; seenAt: string | null };
+};
 
 /** Where an uploaded image goes. `id` is the element id the editor made, so a retry adds no duplicate. */
 export type UploadPlacement = { id: string; alt: string; frame: string | null; x: number; y: number };
@@ -73,7 +88,7 @@ export class TransportError extends Error {
 
 type ErrorBody = { error?: { code?: unknown; message?: unknown; rule?: unknown; op?: unknown; id?: unknown } };
 
-async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
+export async function request<T>(url: string, init: RequestInit = {}): Promise<T> {
   let res: Response;
   try {
     res = await fetch(url, { cache: "no-store", credentials: "same-origin", ...init });
@@ -116,8 +131,8 @@ export function ownerTransport(ref: string): CanvasTransport {
       return { ...c, canvas: { title: c.canvas.title, description: c.canvas.description, archived: c.canvas.archivedAt !== null } };
     },
     async seq() {
-      const s = await request<{ seq: number; archivedAt: string | null }>(`${base}/seq`);
-      return { seq: s.seq, archived: s.archivedAt !== null };
+      const s = await request<{ seq: number; archivedAt: string | null; requests?: RequestsMarker }>(`${base}/seq`);
+      return { seq: s.seq, archived: s.archivedAt !== null, ...(s.requests ? { requests: s.requests } : {}) };
     },
     ops(batch) {
       return request<OpsResponse>(`${base}/ops?elements=1&outline=0`, json({ ops: batch }));
@@ -136,7 +151,7 @@ export function ownerTransport(ref: string): CanvasTransport {
 /** Where the share page keeps the visitor's name (8.11). */
 export const GUEST_NAME_KEY = "taskhub.guestName";
 
-function guestHeaders(): Record<string, string> {
+export function guestHeaders(): Record<string, string> {
   try {
     const name = localStorage.getItem(GUEST_NAME_KEY)?.trim();
     return name ? { "x-guest-name": encodeURIComponent(name) } : {};
@@ -171,8 +186,8 @@ export function shareTransport(token: string): CanvasTransport {
       return { ...c, canvas: { ...c.canvas, archived: false } };
     },
     async seq() {
-      const s = await request<ShareState & { seq: number }>(`${base}/seq`, open);
-      return { seq: s.seq, archived: false, share: state(s) };
+      const s = await request<ShareState & { seq: number; requests?: RequestsMarker }>(`${base}/seq`, open);
+      return { seq: s.seq, archived: false, share: state(s), ...(s.requests ? { requests: s.requests } : {}) };
     },
     ops(batch) {
       return request<OpsResponse>(`${base}/ops`, { ...open, ...json({ ops: batch }, guestHeaders()) });

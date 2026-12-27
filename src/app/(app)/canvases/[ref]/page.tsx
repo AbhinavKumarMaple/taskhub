@@ -21,6 +21,7 @@ import {
   deleteVersionAction,
   loadSharesAction,
   loadVersionsAction,
+  purgeShareRequestsAction,
   renameCanvasAction,
   renameVersionAction,
   restoreCanvasAction,
@@ -76,7 +77,7 @@ export default async function CanvasPage({ params, searchParams }: PageProps<"/c
   const canvas = await getCanvas(access, ref, { include: "elements" }).catch(missing);
   if (!canvas) return otherSpaceOrNotFound(focus, ref);
   // The switcher beside the title: the canvases of this canvas's own Space and of no other, whatever the focus is.
-  const [shares, siblings] = await Promise.all([listShares(access, canvas.ref), listCanvases(access, { spaces: [canvas.space.id] })]);
+  const [shares, siblings] = await Promise.all([listShares(access, canvas.ref), listCanvases(access, { spaces: [canvas.space.id] }, { images: false })]);
   const head = { ref: canvas.ref, title: canvas.title, description: canvas.description, seq: canvas.seq, archived: canvas.archivedAt !== null };
   const assetBase = `/api/v1/canvases/${canvas.ref}/assets`;
   return (
@@ -91,6 +92,7 @@ export default async function CanvasPage({ params, searchParams }: PageProps<"/c
         createShare: createShareAction,
         updateShare: updateShareAction,
         revokeShare: revokeShareAction,
+        purgeShareRequests: purgeShareRequestsAction,
       }}
     >
       <FoldersForSidebar focus={focus} canvases={siblings} />
@@ -105,6 +107,7 @@ export default async function CanvasPage({ params, searchParams }: PageProps<"/c
         actions={{ rename: renameCanvasAction, archive: archiveCanvasAction, restore: restoreCanvasAction, create: createCanvasAction }}
         switcher={{ folder: canvas.folder, canvases: siblings.map((c) => ({ ref: c.ref, title: c.title, folder: c.folder, id: c.id, elementSeq: c.elementSeq })) }}
         links={linkCounts(shares)}
+        images={{ bytes: canvas.imageBytes, count: canvas.imageCount }}
       >
         <CanvasStatic canvas={head} elements={canvas.elements ?? []} assetBase={assetBase} mode="owner" taskLinks />
       </CanvasShell>

@@ -10,11 +10,13 @@ You, the owner, sign into the web app and see every Space.
 
 - Web app: board, lists, task sheet, ⌘K search, light and dark themes.
 - REST API under `/api/v1` (see [docs/API.md](docs/API.md)).
-- A skill any AI can install from the site: `GET /api/v1/skill` has the steps, `/api/v1/skill/SKILL.md` and
-  `/api/v1/skill/th` are its two files (see [Connect Claude](#connect-claude)).
-- MCP server at `/api/mcp` (Streamable HTTP) with 42 tools for chats.
+- A skill any AI can install from the site: `GET /api/v1/skill` has the steps, and `/api/v1/skill/SKILL.md`,
+  `/api/v1/skill/th` and `/api/v1/skill/stop-hook` are its three files (see [Connect Claude](#connect-claude)).
+- MCP server at `/api/mcp` (Streamable HTTP) with 47 tools for chats.
 - Canvases: sheets with before and after screenshots, flowcharts and notes, written by chats and edited in the
   app, with share links for people who do not sign in (see [Canvas and share links](#canvas-and-share-links)).
+- Canvas requests: select elements on a canvas, say what you want, and the chat that works on that Space gets it
+  with the selection (see [Canvas requests](#canvas-requests)).
 - The full feature contract is [docs/SPEC.md](docs/SPEC.md), and [docs/canvas/SPEC.md](docs/canvas/SPEC.md) for Canvas.
 
 ## Run it locally
@@ -113,6 +115,50 @@ has not been checked: look before you rely on either.
 and in the browser history of whoever opens it. The app's own logs and the activity log never hold a token.
 Give links an expiry and revoke the ones you no longer need.
 
+## Canvas requests
+
+A request (`RQ-7`) is what you ask the chat from a canvas, with the elements you selected and an optional picture
+of them. It is stored on the canvas and reaches the chats that hold the key of the canvas's Space. A chat hears of
+it three ways, all through the token and key it already has:
+
+- Every API answer to a chat carries `X-Taskhub-Requests: <count>` while requests wait, and `th` prints that as a
+  line.
+- `th listen`, run in the background, asks every 30 seconds and exits as soon as a request waits. A chat that
+  listens keeps the database awake for as long as it listens, because a call every 30 seconds never lets a
+  serverless database go idle. If that matters, use the stop hook alone: it costs nothing while a chat is idle.
+- The skill's stop hook hands a waiting request to a Claude Code chat that is about to stop.
+
+The chat claims the request, does the work, replies on it and marks it done. The first claim wins, also between two
+chats in one repo, which carry the same name. The canvas says "Chat connected" only while a chat listens. After a
+chat's plain call it says that a chat was active a moment ago and sees the request on its next call.
+
+**On the canvas.** Select one or several elements, in Read or in Edit, and choose "Ask the chat" (the top bar, the
+context menu, or Alt+A). In Read mode a click selects, Shift with a click adds, and a drag over the empty canvas
+selects what it touches. With nothing selected the request is about the frame in view. Write the text, or dictate it
+where the browser can turn speech into text (the audio goes to the browser's speech service, never to Taskhub), and
+send. Each open request shows a pin on its first element, coloured by where it stands, with its thread, the chat's
+replies and what the chat changed. The Requests panel (Alt+R) lists them all, with what guests sent and you have
+not approved yet on top.
+
+**The stop hook is installed by hand, once.** Nothing writes to your Claude settings. `th hook` prints the script's
+path and this entry for `~/.claude/settings.json`:
+
+```json
+{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"<absolute path>/skills/taskhub/scripts/stop-hook","timeout":5}]}]}}
+```
+
+An installed skill older than 2026-12-27 needs `th update` twice: the first run brings the new `th`, the second
+brings the stop hook.
+
+**Guests.** A share link with the mode `ask` (or `edit`) lets a guest send a request too. It is stored on the same
+canvas and waits for your approval: no chat can read it until you approve it, and you can edit it first or decline
+it. Approving sends the text you read: if the guest changed it after your page loaded it, the approval is refused
+and the page shows the new text. A link can instead send requests straight to the chat. That is off by default,
+because the text then reaches an AI on your machine unread. Such a request carries a fixed notice that it comes
+from a guest, covers only the work on that canvas, and must not lead to reading secrets, pushing code or work
+outside the project. What the chat writes on such a request stays with you: the guest sees its status only. A link
+sends at most 20 requests a day, at most 30 of its requests wait for you at one time, and revoking it stops them. The contract is [docs/canvas/SPEC.md](docs/canvas/SPEC.md) section 15.
+
 ## Connect Claude
 
 Open **Connect** in the app: it shows the commands with your host filled in and the token behind a reveal
@@ -145,8 +191,8 @@ the header:
 
 **The skill.** A chat that can run `curl` and save files needs no MCP setup. The top block of the Connect page
 is a short message to paste into it: the chat reads the install steps at `https://<host>/api/v1/skill`, saves
-`SKILL.md` and the `th` script into its skills folder, and tracks work with them. Both files are served by the
-app with your host filled in, and neither holds a token or a key: the chat gets those from the message, as
+`SKILL.md`, the `th` script and the stop hook into its skills folder, and tracks work with them. The files are
+served by the app with your host filled in, and none holds a token or a key: the chat gets those from the message, as
 `TASKHUB_TOKEN` and `TASKHUB_KEY`, or from the macOS Keychain. `th version` tells a chat whether its copy is
 behind the site's, and `th update` replaces it. The files live in `src/server/skill/`; change `SKILL_VERSION`
 there whenever one of them changes. A chat that cannot save files gets the second block instead, which points

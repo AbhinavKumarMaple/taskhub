@@ -4,7 +4,7 @@
  * credential, and a route reaches the canvas through the share functions of the service alone.
  */
 import { unstable_rethrow } from "next/navigation";
-import { GUEST_MAX_ASSET_BYTES, formatBytes, formatLimit } from "@/lib/canvas/limits";
+import { GUEST_MAX_ASSET_BYTES, GUEST_REQUEST_JSON_BYTES, formatBytes, formatLimit } from "@/lib/canvas/limits";
 import type { AssetFileResult, ErrorRule } from "@/lib/types";
 import { assetResponse as sendAsset, SHARE_ASSET_CACHE } from "@/server/asset-response";
 import { errorBody, Invalid, NotFound, retryAfterOf } from "@/server/errors";
@@ -35,7 +35,7 @@ const JSON_HEADERS = { "cache-control": "private, no-store", "x-robots-tag": "no
 const unavailable = () => new NotFound("Link not available");
 
 /** The canvas ref and the Space id never leave through a link, whatever code wrote the message. */
-const PRIVATE_NAMES = /CV-\d+|sp_[a-z2-7]{10}/g;
+const PRIVATE_NAMES = /CV-\d+|RQ-\d+|sp_[a-z2-7]{10}/g;
 /** The fields of 5.16 a guest's editor needs. An `outline` holds the ref and is dropped. */
 const PUBLIC_EXTRA = ["rule", "op", "id", "seq"] as const;
 
@@ -44,7 +44,7 @@ function shareError(err: unknown): Response {
   const error: Record<string, unknown> = {};
   for (const key of PUBLIC_EXTRA) if (body.error[key] !== undefined) error[key] = body.error[key];
   error.code = body.error.code;
-  error.message = body.error.message.replace(PRIVATE_NAMES, "this canvas");
+  error.message = body.error.message.replace(PRIVATE_NAMES, (name) => (name.startsWith("RQ-") ? "this request" : "this canvas"));
   const retryAfter = retryAfterOf(err);
   return Response.json(
     { error },
@@ -70,6 +70,22 @@ const UPLOAD_FORM_ALLOWANCE = 16 * 1024;
 export function assertUploadBodyBytes(bytes: number): void {
   if (bytes <= GUEST_MAX_ASSET_BYTES + UPLOAD_FORM_ALLOWANCE) return;
   throw new Invalid(`The image is ${formatBytes(bytes)}; the limit on this link is ${formatLimit(GUEST_MAX_ASSET_BYTES)}.`, {
+    rule: "body_too_large" satisfies ErrorRule,
+  });
+}
+
+/** 400 when "send a request" through a link is larger than its text, its ids and one snapshot of the link's size limit can be. */
+export function assertRequestFormBytes(bytes: number): void {
+  if (bytes <= GUEST_MAX_ASSET_BYTES + GUEST_REQUEST_JSON_BYTES) return;
+  throw new Invalid(`The request is ${formatBytes(bytes)}; the picture on this link can be at most ${formatLimit(GUEST_MAX_ASSET_BYTES)}.`, {
+    rule: "body_too_large" satisfies ErrorRule,
+  });
+}
+
+/** 400 when the JSON body of a request route (new text, or nothing) is larger than a request's text can be. */
+export function assertRequestJsonBytes(bytes: number): void {
+  if (bytes <= GUEST_REQUEST_JSON_BYTES) return;
+  throw new Invalid(`The request body is ${formatBytes(bytes)}; the limit is ${formatLimit(GUEST_REQUEST_JSON_BYTES)}.`, {
     rule: "body_too_large" satisfies ErrorRule,
   });
 }
